@@ -1,14 +1,13 @@
-//! How busy the machines are and were, below each other on one time axis. The
-//! ground of a chart goes from 0% to 100%. Where it is missing, the machine was
-//! off or asleep.
+//! How busy the machines are and were, below each other on one time axis. Where
+//! a chart shows nothing, not even the lines of its scale, the machine was off or
+//! asleep.
 
 use smelt_style::style::Color;
 use smelt_term::display_width;
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
-use super::charts::put_bar;
-use super::{AGENT, DIM, Painter, QUIET, RAISED, fg, level, load, put_all, shorten};
+use super::{AGENT, DIM, Painter, QUIET, fg, level, load, put_all, rgb, shorten};
 use crate::app::state::now_ms;
 use crate::app::usage::Span;
 use crate::app::{Hit, Link, Station};
@@ -25,10 +24,14 @@ const SCALE: u16 = 5;
 const GAP: u16 = 3;
 /// The cells of a chart that is still worth a look.
 const LEAST: u16 = 32;
-const MEMORY: Color = Color::AnsiValue(110);
-const GPU: Color = Color::AnsiValue(139);
-/// The line at 50%.
-const HALF: Color = Color::AnsiValue(241);
+const MEMORY: Color = rgb(135, 175, 215);
+const GPU: Color = rgb(175, 135, 175);
+/// The lines at 50% and 100%.
+const LINE: Color = Color::AnsiValue(239);
+/// How bright the lowest row of a chart is, compared to the highest.
+const FADED: f64 = 0.7;
+/// The dots of a cell, for each of its two columns from the lowest to the highest.
+const DOTS: [[u32; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
 /// By when every machine has told of a sample.
 const TOLD_MS: u64 = 40 * 1000;
 
@@ -76,19 +79,20 @@ impl Painter<'_> {
         }
         let each = room / charts;
         let axis = Axis::new(app.span, each - SCALE - GAP);
-        let hovered = (0..axis.count)
-            .find(|at| matches!(app.hovered, Some(Hit::Time(ms)) if ms == axis.time(*at)));
+        let hovered = (0..axis.cells)
+            .find(|col| matches!(app.hovered, Some(Hit::Time(ms)) if ms == axis.time(*col)));
         let when = match hovered {
-            Some(at) => axis.moment(at),
+            Some(col) => axis.moment(col),
             None => "now".into(),
         };
 
         let mut row = top + 1;
         for (at, station) in app.stations.iter().enumerate() {
             row += if at > 0 { gap(tall) } else { 0 };
-            let past = means(&station.past, axis.range(), axis.count);
+            let past = |parts| means(&station.past, axis.range(), parts);
+            let dots = past(u64::from(axis.cells) * 2);
             let shown = match hovered {
-                Some(at) => past[at as usize],
+                Some(col) => past(axis.cells.into())[usize::from(col)],
                 None => station.load,
             };
             let name = shorten(&station.machine.name, NAMES - 2);
@@ -112,7 +116,7 @@ impl Painter<'_> {
                     col = slice.put_str(col, row, &format!("{value}%"), fg(QUIET)) + 2;
                 }
                 let place = Rect::new(left, row + 1, axis.cells, tall);
-                axis.chart(slice, place, &measure, &past, hovered);
+                axis.chart(slice, place, &measure, &dots, hovered);
             }
             row += 1 + tall;
             if let Some(error) = self.error(station) {
@@ -126,7 +130,7 @@ impl Painter<'_> {
             axis.times(slice, left, row);
             for col in 0..axis.cells {
                 let place = Rect::new(left + col, top + 1, 1, row - top - 1);
-                let hit = Hit::Time(axis.time(axis.part(col)));
+                let hit = Hit::Time(axis.time(col));
                 self.hits.record_local(slice.grid_rect(), place, hit);
             }
         }
@@ -163,11 +167,10 @@ fn gap(tall: u16) -> u16 {
     u16::from(tall >= USUAL)
 }
 
-/// The time from the left to the right of every chart, in `count` parts.
+/// The time from the left to the right of every chart.
 struct Axis {
     span: Span,
     cells: u16,
-    count: u64,
     end: u64,
 }
 
@@ -176,7 +179,6 @@ impl Axis {
         Self {
             span,
             cells,
-            count: u64::from(cells).min(span.ms() / STEP_MS),
             end: (now_ms() - TOLD_MS) / STEP_MS * STEP_MS,
         }
     }
@@ -185,19 +187,14 @@ impl Axis {
         (self.end - self.span.ms(), self.end)
     }
 
-    /// When a part starts.
-    fn time(&self, at: u64) -> u64 {
-        self.range().0 + self.span.ms() * at / self.count
+    /// When a cell starts.
+    fn time(&self, col: u16) -> u64 {
+        self.range().0 + self.span.ms() * u64::from(col) / u64::from(self.cells)
     }
 
-    /// The part that a cell shows.
-    fn part(&self, col: u16) -> u64 {
-        u64::from(col) * self.count / u64::from(self.cells)
-    }
-
-    /// When a part starts, as short as is clear.
-    fn moment(&self, at: u64) -> String {
-        let time = local(self.time(at));
+    /// When a cell starts, as short as is clear.
+    fn moment(&self, col: u16) -> String {
+        let time = local(self.time(col));
         let clock = format!("{:02}:{:02}", time.tm_hour, time.tm_min);
         match self.span {
             Span::Hour | Span::Day => clock,
@@ -205,14 +202,15 @@ impl Axis {
         }
     }
 
-    /// The bars of one measure, with the scale on their left.
+    /// One measure over time, with the scale on the left. `past` has two values
+    /// for each cell.
     fn chart(
         &self,
         slice: &mut GridSlice<'_>,
         place: Rect,
         measure: &Measure,
         past: &[Option<Load>],
-        hovered: Option<u64>,
+        hovered: Option<u16>,
     ) {
         let tall = place.height;
         // Only with an even number of rows does one start at 50%.
@@ -226,22 +224,31 @@ impl Axis {
                 fg(QUIET),
             );
         }
+        let used = |at: u16| measure.used(past[usize::from(at)]);
+        // At least one, so 0% is not the same as nothing.
+        let dots = |used: u8| (u32::from(used) * u32::from(tall) * 4).div_ceil(100).max(1);
         for col in 0..self.cells {
-            let at = self.part(col);
-            let Some(used) = measure.used(past[at as usize]) else {
+            let pair = [used(2 * col), used(2 * col + 1)];
+            if pair == [None, None] {
                 continue;
-            };
-            let x = place.x + col;
-            for row in 0..tall {
-                let line = if half == Some(row) { '▔' } else { ' ' };
-                slice.set(x, place.y + row, line, fg(HALF).bg(RAISED));
             }
-            let color = match hovered == Some(at) {
-                true => Color::White,
-                false => measure.color.unwrap_or(QUIET),
-            };
-            let eighths = (u64::from(used) * u64::from(tall) * 8).div_ceil(100).max(1);
-            put_bar(slice, (x, place.bottom()), 1, eighths, fg(color).bg(RAISED));
+            for row in 0..tall {
+                let below = u32::from(tall - 1 - row) * 4;
+                let mut cell = 0;
+                for (used, column) in pair.into_iter().zip(DOTS) {
+                    let high = used.map_or(0, dots).saturating_sub(below);
+                    cell |= column.iter().take(high as usize).sum::<u32>();
+                }
+                let (cell, color) = match measure.color {
+                    _ if cell == 0 && (row == 0 || half == Some(row)) => (0x09, LINE),
+                    _ if hovered == Some(col) => (cell, Color::White),
+                    Some(color) => (cell, faded(color, row, tall)),
+                    None => (cell, QUIET),
+                };
+                if let Some(dots) = char::from_u32(0x2800 + cell).filter(|_| cell > 0) {
+                    slice.set(place.x + col, place.y + row, dots, fg(color));
+                }
+            }
         }
     }
 
@@ -253,7 +260,7 @@ impl Axis {
             Span::Week => 24 * 60,
         };
         let step = |col| {
-            let time = local(self.time(self.part(col)));
+            let time = local(self.time(col));
             (time.tm_yday, (time.tm_hour * 60 + time.tm_min) / minutes)
         };
         let now = self.cells - 3;
@@ -263,7 +270,7 @@ impl Axis {
             if col < free || step(col) == step(col - 1) {
                 continue;
             }
-            let time = local(self.time(self.part(col)));
+            let time = local(self.time(col));
             let text = match self.span {
                 Span::Week => format!("{} {}", weekday(&time), time.tm_mday),
                 _ => format!("{:02}:{:02}", time.tm_hour, step(col).1 * minutes % 60),
@@ -275,6 +282,16 @@ impl Axis {
             }
         }
     }
+}
+
+/// The color in a row of a chart, darker the lower it is.
+fn faded(color: Color, row: u16, tall: u16) -> Color {
+    let Color::Rgb { r, g, b } = color else {
+        return color;
+    };
+    let low = f64::from(row) / f64::from(tall.saturating_sub(1).max(1));
+    let part = |value: u8| (f64::from(value) * (1.0 - low * (1.0 - FADED))) as u8;
+    rgb(part(r), part(g), part(b))
 }
 
 /// What to show of a machine. Without a color it has no chart.
@@ -289,12 +306,16 @@ impl Measure {
         (self.of)(&load?)
     }
 
-    /// The mean and the most. A sample is a mean itself, so `now` may be more.
+    /// The mean and the most, also of `now`, which no sample knows yet.
     fn sums(&self, samples: &[Sample], now: Option<Load>) -> Vec<(&'static str, u64)> {
         let values = || samples.iter().filter_map(|sample| (self.of)(&sample.load));
+        let peaks = samples
+            .iter()
+            .map(|sample| sample.peak.unwrap_or(sample.load));
+        let peaks = peaks.filter_map(|load| (self.of)(&load));
         let sum: u64 = values().map(u64::from).sum();
         let mean = sum.checked_div(values().count() as u64);
-        let most = values().chain(self.used(now)).max().map(u64::from);
+        let most = peaks.chain(self.used(now)).max().map(u64::from);
         let named = [("avg", mean), ("peak", most)];
         named
             .into_iter()
@@ -305,9 +326,8 @@ impl Measure {
 
 /// The ones with a chart come first.
 fn measures(station: &Station) -> impl Iterator<Item = Measure> {
-    let mut known = station.past.iter().map(|sample| &sample.load);
-    let has_gpu = known.any(|load| load.gpu.is_some());
-    let has_gpu = has_gpu || station.load.is_some_and(|load| load.gpu.is_some());
+    let past = station.past.iter().map(|sample| &sample.load);
+    let has_gpu = past.chain(&station.load).any(|load| load.gpu.is_some());
     let measure = |name, color, of| Measure { name, color, of };
     let first = [
         measure("cpu", Some(AGENT), |load| Some(load.cpu)),
@@ -315,7 +335,8 @@ fn measures(station: &Station) -> impl Iterator<Item = Measure> {
     ];
     let gpu = has_gpu.then(|| measure("gpu", Some(GPU), |load| load.gpu));
     let disk = measure("disk", None, |load| Some(load.disk));
-    first.into_iter().chain(gpu).chain([disk])
+    let gpu_memory = has_gpu.then(|| measure("vram", None, |load| load.gpu_memory));
+    first.into_iter().chain(gpu).chain([disk]).chain(gpu_memory)
 }
 
 /// The used percent, in the same room whatever it is.

@@ -135,10 +135,11 @@ such as `rg` and `fd` read that file too.
 day, model, project and machine. `h` and `l` change the period, `j` and `k`
 switch between tokens and cost.
 
-Below, charts from 0% to 100% show how busy the processor, the memory and the GPU
-of each machine were, with the value now, the average and the peak. `H` and `L`
-change the time: the last hour, 24 hours or 7 days. Where a chart has no ground,
-the machine was off or asleep. Point at a time to see its numbers.
+Below, charts show how busy the processor, the memory and the NVIDIA GPU of each
+machine were, with the value now, the average and the peak. With several GPUs, it
+is the busiest one. `disk` and `vram`, the memory of the GPU, are numbers only.
+`H` and `L` change the time: the last hour, 24 hours or 7 days. Where a chart is
+empty, the machine was off or asleep. Point at a time to see its numbers.
 
 The bottom line shows how busy the machine of what you look at is now.
 
