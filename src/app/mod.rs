@@ -306,7 +306,7 @@ impl App {
             usage: Usage::default(),
             period: Period::Month,
             measure: Measure::Tokens,
-            span: Span::Day,
+            span: Span::Hour,
             screen,
             tab: Tab::Agents,
             rows: Vec::new(),

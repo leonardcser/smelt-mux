@@ -144,13 +144,16 @@ pub fn within(samples: &[Sample], (start_ms, end_ms): (u64, u64)) -> &[Sample] {
 }
 
 /// The mean of each of `count` parts of the time from `start_ms` to `end_ms`.
-/// Nothing for one that was not recorded for at least half of it.
+/// One between two samples gets what is likely between them. Nothing for one that
+/// was not recorded for at least half of it.
 pub fn means(samples: &[Sample], (start_ms, end_ms): (u64, u64), count: u64) -> Vec<Option<Load>> {
     let part = |at: u64| start_ms + (end_ms - start_ms) * at / count;
     let mean = |at| {
         let (start, end) = (part(at), part(at + 1));
         let within = within(samples, (start, end));
-        let first = within.first()?.at_ms;
+        let Some(first) = within.first().map(|sample| sample.at_ms) else {
+            return between(samples, start.midpoint(end));
+        };
         let before = samples.partition_point(|sample| sample.at_ms < first);
         let before = before.checked_sub(1).map(|at| samples[at].at_ms);
         let mut last = before.unwrap_or(first - STEP_MS);
@@ -177,6 +180,29 @@ pub fn means(samples: &[Sample], (start_ms, end_ms): (u64, u64), count: u64) -> 
         })
     };
     (0..count).map(mean).collect()
+}
+
+/// The likely load at a time without a sample. After the last sample it stays
+/// for a while, since the next one may be on its way.
+fn between(samples: &[Sample], at_ms: u64) -> Option<Load> {
+    let next = samples.partition_point(|sample| sample.at_ms <= at_ms);
+    let before = samples.get(next.checked_sub(1)?)?;
+    let after = samples.get(next);
+    if after.map_or(at_ms, |after| after.at_ms) - before.at_ms > GAP_MS {
+        return None;
+    }
+    let Some(after) = after else {
+        return Some(before.load);
+    };
+    let part = (at_ms - before.at_ms) as f64 / (after.at_ms - before.at_ms) as f64;
+    let mix = |from: u8, to: u8| (f64::from(from) * (1.0 - part) + f64::from(to) * part) as u8;
+    let (from, to) = (before.load, after.load);
+    Some(Load {
+        cpu: mix(from.cpu, to.cpu),
+        memory: mix(from.memory, to.memory),
+        disk: mix(from.disk, to.disk),
+        gpu: from.gpu.zip(to.gpu).map(|(from, to)| mix(from, to)),
+    })
 }
 
 #[cfg(test)]
@@ -220,5 +246,15 @@ mod tests {
         let means = means(&samples, (0, 60 * STEP_MS), 4);
         let cpu: Vec<_> = means.iter().map(|load| load.map(|load| load.cpu)).collect();
         assert_eq!(cpu, [Some(40), None, None, Some(55)]);
+    }
+
+    #[test]
+    fn only_a_long_time_without_a_sample_is_a_gap() {
+        let samples = [(1, 10), (5, 50), (12, 80)].map(|(step, cpu)| sample(step, cpu));
+        let means = means(&samples, (0, 20 * STEP_MS), 20);
+        let cpu = means.iter().map(|load| load.map_or(0, |load| load.cpu));
+        let start = [10, 15, 25, 35, 50, 0, 0, 0, 0, 0];
+        let end = [0, 80, 80, 80, 80, 80, 80, 0, 0, 0];
+        assert_eq!(cpu.collect::<Vec<_>>(), [start, end].concat());
     }
 }
