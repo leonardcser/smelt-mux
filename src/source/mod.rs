@@ -13,6 +13,7 @@ use smelt_pty::{Event, Terminal};
 use crate::history::Sample;
 use crate::load::Load;
 use crate::machine::Machine;
+use crate::report::Builds;
 
 pub use self::smelt::Smelt;
 pub use self::terminals::Terminals;
@@ -77,8 +78,8 @@ pub enum Kind {
 
 pub enum News {
     Items(Vec<Item>),
-    /// How busy the machine is, and its home directory.
-    Machine(Load, String),
+    /// How busy the machine is, its home directory and what is installed there.
+    Machine(Load, String, Builds),
     /// How busy it was, oldest first. Some of it may be known.
     Past(Vec<Sample>),
     /// Someone there wants to see a directory.

@@ -18,7 +18,7 @@ use clap::{Parser, Subcommand};
 
 /// Show the agents and terminals of all your machines.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = report::BUILD)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

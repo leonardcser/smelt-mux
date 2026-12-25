@@ -125,7 +125,7 @@ impl Terminals {
             match serde_json::from_str(&line) {
                 Ok(Line::Report(report)) => {
                     self.helpers.prepare();
-                    tell(News::Machine(report.load, report.home));
+                    tell(News::Machine(report.load, report.home, report.builds));
                     let terminals = report.terminals.into_iter();
                     tell(News::Items(terminals.map(item).collect()));
                 }

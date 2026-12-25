@@ -32,6 +32,9 @@ machines = ["dev", "gpu-box"]
 
 [`config.example.toml`](config.example.toml) shows the rest.
 
+Install the same version everywhere. smelt-mux says so when a machine has another
+one of smelt or smelt-mux. After an update, start the app again.
+
 ## What is what
 
 - An **agent** is a smelt session, whoever started it. You see the ones in the

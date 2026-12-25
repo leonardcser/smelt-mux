@@ -39,6 +39,7 @@ use crate::history::{KEPT_MS, Sample};
 use crate::load::Load;
 use crate::machine::Machine;
 use crate::places;
+use crate::report::Builds;
 use crate::source::{Item, Kind, New, News, Source, sources};
 
 use changes::Change;
@@ -105,6 +106,8 @@ pub struct Station {
     /// Oldest first.
     pub past: Vec<Sample>,
     pub feeds: Vec<Feed>,
+    /// What is installed there, once it said so.
+    builds: Option<Builds>,
     home: String,
     places: Vec<String>,
 }
@@ -277,6 +280,7 @@ impl App {
                     link: Link::Waiting,
                 })
                 .collect(),
+            builds: None,
             home: String::new(),
             places: Vec::new(),
             machine,
@@ -367,6 +371,33 @@ impl App {
         let agents = self.items.iter();
         agents
             .filter(|(key, _)| self.kind(key) == Some(Kind::Agent) && !self.stopping.contains(key))
+    }
+
+    /// The machines that run other builds than this one, which may not understand
+    /// each other.
+    pub fn other_builds(&self) -> Vec<String> {
+        let Some((here, others)) = self.stations.split_first() else {
+            return Vec::new();
+        };
+        let Some(ours) = &here.builds else {
+            return Vec::new();
+        };
+        let mut told = Vec::new();
+        for station in others {
+            let Some(theirs) = &station.builds else {
+                continue;
+            };
+            for (program, theirs, ours) in [
+                ("smelt-mux", &theirs.smelt_mux, &ours.smelt_mux),
+                ("smelt", &theirs.smelt, &ours.smelt),
+            ] {
+                if theirs != ours && !theirs.is_empty() && !ours.is_empty() {
+                    let name = &station.machine.name;
+                    told.push(format!("{name} has {program} {theirs}, here is {ours}"));
+                }
+            }
+        }
+        told
     }
 
     fn machine_names(&self) -> Vec<&str> {
@@ -471,8 +502,14 @@ impl App {
     pub fn learn(&mut self, machine: usize, feed: usize, news: News) {
         let station = &mut self.stations[machine];
         let items = match news {
-            News::Machine(load, home) => {
+            News::Machine(load, home, builds) => {
                 (station.load, station.home) = (Some(load), home);
+                let builds = Some(builds);
+                if station.builds != builds {
+                    station.builds = builds;
+                    let others = self.other_builds().into_iter().next();
+                    self.message = others.or(self.message.take());
+                }
                 if let Some((at, path)) = self.awaited.take_if(|(at, _)| *at == machine) {
                     self.open_directory(at, path);
                 }

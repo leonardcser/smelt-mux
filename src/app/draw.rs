@@ -193,8 +193,8 @@ fn list_rows(app: &App, height: u16) -> usize {
     usize::from(height).saturating_sub(troubles(app).len())
 }
 
-/// The machines that cannot tell what runs, and why.
-fn troubles(app: &App) -> Vec<String> {
+/// The machines that cannot tell what runs, and why, and those with other builds.
+fn troubles(app: &App) -> Vec<(String, Color)> {
     let troubles = app.stations.iter().filter_map(|station| {
         let mut links = station.feeds.iter().map(|feed| &feed.link);
         links.find_map(|link| match link {
@@ -202,7 +202,11 @@ fn troubles(app: &App) -> Vec<String> {
             _ => None,
         })
     });
-    troubles.collect()
+    let troubles = troubles.map(|text| (text, Color::Red));
+    let builds = app.other_builds().into_iter();
+    troubles
+        .chain(builds.map(|text| (text, Color::Yellow)))
+        .collect()
 }
 
 struct Painter<'a> {
@@ -340,9 +344,9 @@ impl Painter<'_> {
         let app = self.app;
         let height = list_rows(app, slice.height());
         let width = slice.width();
-        for (row, trouble) in (height as u16..).zip(troubles(app)) {
+        for (row, (trouble, color)) in (height as u16..).zip(troubles(app)) {
             let trouble = shorten(&trouble, width.saturating_sub(2));
-            slice.put_str(1, row, &trouble, fg(Color::Red));
+            slice.put_str(1, row, &trouble, fg(color));
         }
         if app.rows.is_empty() {
             let waits = |station: &Station| {

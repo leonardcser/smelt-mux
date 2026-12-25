@@ -80,6 +80,15 @@ fn items(ids: &[&str]) -> News {
     News::Items(ids.iter().map(item).collect())
 }
 
+/// What a machine says that has the smelt `smelt`.
+fn machine_news(smelt: &str) -> News {
+    let builds = Builds {
+        smelt_mux: "1".into(),
+        smelt: smelt.into(),
+    };
+    News::Machine(Load::default(), "/home".into(), builds)
+}
+
 fn key(app: &App, feed: usize, id: &str) -> Key {
     Key {
         machine: app.stations[0].machine.name.clone(),
@@ -193,7 +202,7 @@ async fn what_starts_shows_at_once_and_gets_what_was_typed() {
 async fn a_directory_opens_as_the_project_it_turns_out_to_be_in() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));
-    app.learn(0, TERMINAL, News::Machine(Load::default(), "/home".into()));
+    app.learn(0, TERMINAL, machine_news("1"));
     app.open_place(0, "/b1");
     let new = starting(&app);
     assert_eq!(show(&app), format!("a[a1] b1[{}]", new.id));
@@ -293,7 +302,7 @@ fn a_directory_shows_what_is_open_there_and_waits_for_its_machine() {
     app.open(&key(&app, TERMINAL, "b1"));
     app.open_place(0, "/a1");
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
-    app.learn(0, TERMINAL, News::Machine(Load::default(), "/home".into()));
+    app.learn(0, TERMINAL, machine_news("1"));
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "a1")));
     let elsewhere = format!("{}:/a2", app.stations[0].machine.name);
     app.open_place(0, &elsewhere);
@@ -404,4 +413,26 @@ async fn a_pane_closes_before_its_source_tells_that_the_program_ended() {
     // Something went wrong, so its user can read what.
     show_ending(&mut app, &agents[1], 1).await;
     assert_eq!(show(&app), "b[b1] a[a2]");
+}
+
+#[test]
+fn a_machine_with_another_build_is_told_until_it_has_the_same() {
+    let mut app = app();
+    let (tell, _) = mpsc::unbounded_channel();
+    let config = Config {
+        machines: vec!["box".into()],
+        ..Config::default()
+    };
+    let other = App::new(config, Saved::default(), tell).unwrap();
+    app.stations.extend(other.stations.into_iter().skip(1));
+    app.learn(1, TERMINAL, machine_news("1"));
+    assert_eq!(app.other_builds(), [""; 0]);
+    app.learn(0, TERMINAL, machine_news("2"));
+    assert_eq!(app.other_builds(), ["box has smelt 1, here is 2"]);
+    assert_eq!(app.message.take(), app.other_builds().pop());
+    // It is said once, and stays in the list.
+    app.learn(1, TERMINAL, machine_news("1"));
+    assert_eq!(app.message, None);
+    app.learn(1, TERMINAL, machine_news("2"));
+    assert_eq!(app.other_builds(), [""; 0]);
 }

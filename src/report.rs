@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
+use tokio::process::Command;
 use tokio::time::sleep;
 
 use crate::history::{self, Sample};
@@ -21,6 +22,9 @@ const MEASURE: Duration = Duration::from_secs(2);
 /// How often to look for new samples of the past.
 const PAST: Duration = Duration::from_secs(30);
 
+/// The commit that this program was built from.
+pub const BUILD: &str = env!("SMELT_MUX_BUILD");
+
 /// One line of what `smelt-mux watch` prints.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,11 +38,34 @@ pub enum Line {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
-    pub version: String,
+    #[serde(flatten)]
+    pub builds: Builds,
     /// The home directory.
     pub home: String,
     pub load: Load,
     pub terminals: Vec<Record>,
+}
+
+/// What is installed on a machine. Older ones tell less.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Builds {
+    #[serde(rename = "version")]
+    pub smelt_mux: String,
+    /// Empty if it is not known.
+    #[serde(default)]
+    pub smelt: String,
+}
+
+impl Builds {
+    async fn installed() -> Self {
+        let smelt = Command::new("smelt").arg("--version").output().await;
+        let smelt = smelt.map_or_else(|_| Vec::new(), |output| output.stdout);
+        let smelt = String::from_utf8_lossy(&smelt);
+        Self {
+            smelt_mux: BUILD.into(),
+            smelt: smelt.trim().trim_start_matches("smelt ").to_owned(),
+        }
+    }
 }
 
 /// Prints a report now and after each change, until standard input ends. The
@@ -47,7 +74,7 @@ pub async fn watch() -> Result<()> {
     let mut meter = Meter::new()?;
     let mut measured = Instant::now();
     let mut report = Report {
-        version: env!("CARGO_PKG_VERSION").into(),
+        builds: Builds::installed().await,
         home: std::env::home_dir()
             .unwrap_or_default()
             .display()
