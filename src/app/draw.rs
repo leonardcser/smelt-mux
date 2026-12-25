@@ -431,7 +431,7 @@ impl Painter<'_> {
             }
             Row::Agent(key) => {
                 if let Some(item) = app.items.get(key) {
-                    app.agent_row(slice, row, (key, item), selected);
+                    app.agent_row(slice, row, (key, item), app.worktrees_width(at), selected);
                 }
             }
         }
@@ -807,11 +807,29 @@ impl App {
         }
     }
 
+    /// The cells that the longest worktree takes among the agents of the project
+    /// around the row `at`.
+    fn worktrees_width(&self, at: usize) -> u16 {
+        let is_group = |row: &Row| !matches!(row, Row::Agent(_));
+        let start = self.rows[..at].iter().rposition(is_group);
+        let agents = self.rows[start.map_or(0, |group| group + 1)..].iter();
+        let items = agents.map_while(|row| match row {
+            Row::Agent(key) => Some(self.items.get(key)),
+            _ => None,
+        });
+        let in_worktrees = items.flatten().filter(|item| !item.worktree.is_empty());
+        let widths = in_worktrees.map(|item| display_width(&item.label()));
+        widths.max().unwrap_or(0)
+    }
+
+    /// The slugs of a project line up behind its worktrees, which take at most
+    /// half of the room.
     fn agent_row(
         &self,
         slice: &mut GridSlice<'_>,
         row: u16,
         (key, item): (&Key, &Item),
+        worktrees: u16,
         selected: bool,
     ) {
         let status = self.saved.status(key, item);
@@ -833,15 +851,18 @@ impl App {
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
-        let mut col = col;
+        let worktrees = worktrees.min(end.saturating_sub(col) / 2);
         if !item.worktree.is_empty() {
             let style = match selected || status.stashed {
                 true => text,
                 false => fg(WORKTREE),
             };
-            let label = shorten(&item.label(), end.saturating_sub(col));
-            col = slice.put_str(col, row, &label, style) + 1;
+            slice.put_str(col, row, &shorten(&item.label(), worktrees), style);
         }
+        let col = match worktrees {
+            0 => col,
+            _ => col + worktrees + 1,
+        };
         let name = shorten(&item.name, end.saturating_sub(col));
         slice.put_str(col, row, &name, text);
     }
