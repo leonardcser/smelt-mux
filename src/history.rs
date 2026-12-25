@@ -17,12 +17,15 @@ use crate::load::{Load, Meter};
 use crate::terminal::{private, state_dir};
 
 /// The time between two samples.
-pub const STEP_MS: u64 = 5 * 60 * 1000;
-pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+pub const STEP_MS: u64 = 60 * 1000;
+pub const HOUR_MS: u64 = 60 * 60 * 1000;
+pub const DAY_MS: u64 = 24 * HOUR_MS;
+/// After a longer time without a sample, the machine was off or asleep.
+const GAP_MS: u64 = 5 * 60 * 1000;
 /// How long the samples stay.
 pub const KEPT_MS: u64 = 7 * DAY_MS;
 
-/// How busy the machine was in the `STEP_MS` before `at_ms`.
+/// How busy the machine was from the sample before until `at_ms`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     pub at_ms: u64,
@@ -133,17 +136,30 @@ fn read(directory: &Path, last_ms: u64) -> Result<Vec<Sample>> {
     Ok(samples)
 }
 
+/// The samples from after `start_ms` to `end_ms`.
+pub fn within(samples: &[Sample], (start_ms, end_ms): (u64, u64)) -> &[Sample] {
+    let from = samples.partition_point(|sample| sample.at_ms <= start_ms);
+    let to = samples.partition_point(|sample| sample.at_ms <= end_ms);
+    samples.get(from..to).unwrap_or_default()
+}
+
 /// The mean of each of `count` parts of the time from `start_ms` to `end_ms`.
 /// Nothing for one that was not recorded for at least half of it.
 pub fn means(samples: &[Sample], (start_ms, end_ms): (u64, u64), count: u64) -> Vec<Option<Load>> {
     let part = |at: u64| start_ms + (end_ms - start_ms) * at / count;
     let mean = |at| {
         let (start, end) = (part(at), part(at + 1));
-        let from = samples.partition_point(|sample| sample.at_ms <= start);
-        let to = samples.partition_point(|sample| sample.at_ms <= end);
-        let within = samples.get(from..to)?;
-        let recorded = within.len() as u64 * STEP_MS;
-        if within.is_empty() || recorded * 2 < end - start {
+        let within = within(samples, (start, end));
+        let first = within.first()?.at_ms;
+        let before = samples.partition_point(|sample| sample.at_ms < first);
+        let before = before.checked_sub(1).map(|at| samples[at].at_ms);
+        let mut last = before.unwrap_or(first - STEP_MS);
+        let mut recorded = 0;
+        for sample in within {
+            recorded += (sample.at_ms - last).min(GAP_MS);
+            last = sample.at_ms;
+        }
+        if recorded * 2 < end - start {
             return None;
         }
         let of = |part: fn(&Load) -> Option<u8>| {
@@ -198,10 +214,11 @@ mod tests {
 
     #[test]
     fn a_part_that_was_hardly_recorded_has_no_mean() {
-        let samples = [(1, 10), (2, 21), (5, 90), (9, 40), (10, 50), (12, 60)];
+        // One every few minutes is enough, as in the last part.
+        let samples = [(5, 10), (10, 21), (15, 90), (42, 40), (46, 50), (50, 60)];
         let samples = samples.map(|(step, cpu)| sample(step, cpu));
-        let means = means(&samples, (0, 12 * STEP_MS), 3);
+        let means = means(&samples, (0, 60 * STEP_MS), 4);
         let cpu: Vec<_> = means.iter().map(|load| load.map(|load| load.cpu)).collect();
-        assert_eq!(cpu, [Some(16), None, Some(50)]);
+        assert_eq!(cpu, [Some(40), None, None, Some(55)]);
     }
 }

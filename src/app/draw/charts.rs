@@ -1,6 +1,6 @@
 //! The usage page: what all machines used, and how they are.
 
-use smelt_style::style::Color;
+use smelt_style::style::{Color, Style};
 use smelt_term::display_width;
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
@@ -116,7 +116,7 @@ impl Painter<'_> {
                 false => 0.0,
             };
             let eighths = (share * f64::from(BARS * 8)).ceil() as u64;
-            put_bar(slice, (col, bottom), bar, eighths, color);
+            put_bar(slice, (col, bottom), bar, eighths, fg(color));
             let place = Rect::new(col, top + 1, each, BARS);
             self.hits
                 .record_local(slice.grid_rect(), place, Hit::Day(*day));
@@ -194,18 +194,18 @@ pub(super) fn put_bar(
     at: (u16, u16),
     width: u16,
     eighths: u64,
-    color: Color,
+    style: Style,
 ) {
     const PARTS: [char; 8] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇'];
     let (col, bottom) = at;
     let full = (eighths / 8) as u16;
     for x in col..col + width {
         for up in 0..full {
-            slice.set(x, bottom - 1 - up, '█', fg(color));
+            slice.set(x, bottom - 1 - up, '█', style);
         }
         let part = PARTS[(eighths % 8) as usize];
         if part != ' ' {
-            slice.set(x, bottom - 1 - full, part, fg(color));
+            slice.set(x, bottom - 1 - full, part, style);
         }
     }
 }

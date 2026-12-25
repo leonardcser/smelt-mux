@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use smelt_control::{UsageBy, UsageGroup, UsageQuery, UsageTotal};
 
 use super::state::now_ms;
-use crate::history::{DAY_MS, KEPT_MS};
+use crate::history::{DAY_MS, HOUR_MS, KEPT_MS};
 
 /// The usage of every machine by day, model and project.
 #[derive(Default)]
@@ -35,13 +35,7 @@ impl Period {
 
     /// The next longer one, or the next shorter one.
     pub fn step(self, longer: bool) -> Self {
-        let at = Self::EACH.iter().position(|period| *period == self);
-        let at = at.unwrap_or(0);
-        let to = match longer {
-            true => (at + 1).min(Self::EACH.len() - 1),
-            false => at.saturating_sub(1),
-        };
-        Self::EACH[to]
+        step(&Self::EACH, self, longer)
     }
 
     /// The first day of it.
@@ -53,6 +47,13 @@ impl Period {
             Self::All => 0,
         }
     }
+}
+
+/// The one after or before `now`, or `now` if it is the last on that side.
+fn step<T: Copy + PartialEq>(each: &[T], now: T, forward: bool) -> T {
+    let at = each.iter().position(|one| *one == now);
+    let to = at.and_then(|at| at.checked_add_signed(if forward { 1 } else { -1 }));
+    to.and_then(|to| each.get(to)).copied().unwrap_or(now)
 }
 
 /// What the page compares.
@@ -98,15 +99,17 @@ impl Measure {
 /// How far back the load shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
+    Hour,
     Day,
     Week,
 }
 
 impl Span {
-    pub const EACH: [Self; 2] = [Self::Day, Self::Week];
+    pub const EACH: [Self; 3] = [Self::Hour, Self::Day, Self::Week];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Hour => "1 hour",
             Self::Day => "24 hours",
             Self::Week => "7 days",
         }
@@ -114,9 +117,15 @@ impl Span {
 
     pub fn ms(self) -> u64 {
         match self {
+            Self::Hour => HOUR_MS,
             Self::Day => DAY_MS,
             Self::Week => KEPT_MS,
         }
+    }
+
+    /// The next longer one, or the next shorter one.
+    pub fn step(self, longer: bool) -> Self {
+        step(&Self::EACH, self, longer)
     }
 }
 

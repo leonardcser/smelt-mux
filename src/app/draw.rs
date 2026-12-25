@@ -1,7 +1,7 @@
 //! What the app looks like.
 
 mod charts;
-mod strips;
+mod machines;
 
 use std::io::{self, Write};
 use std::sync::Arc;

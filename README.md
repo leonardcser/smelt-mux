@@ -135,9 +135,10 @@ such as `rg` and `fd` read that file too.
 day, model, project and machine. `h` and `l` change the period, `j` and `k`
 switch between tokens and cost.
 
-Below, it shows how busy each machine is and was in the last 24 hours, or in the
-last 7 days after `L`. `H` goes back. Where nothing shows, the machine was off or
-asleep. Point at a time to see its numbers.
+Below, charts from 0% to 100% show how busy the processor, the memory and the GPU
+of each machine were, with the value now, the average and the peak. `H` and `L`
+change the time: the last hour, 24 hours or 7 days. Where a chart has no ground,
+the machine was off or asleep. Point at a time to see its numbers.
 
 The bottom line shows how busy the machine of what you look at is now.
 
@@ -217,7 +218,7 @@ server.
 
 `smelt-mux watch` runs only while the app is connected. What stays are the
 sessions, one small process for each terminal, and one that records how busy the
-machine is, every 5 minutes. It keeps 7 days in `~/.local/state/smelt-mux/load`
+machine is, every minute. It keeps 7 days in `~/.local/state/smelt-mux/load`
 and starts again the first time the app connects after a restart of the machine.
 
 It is built from the libraries of smelt: `smelt-control` finds, starts and

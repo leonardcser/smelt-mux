@@ -14,7 +14,6 @@ use super::draw::PANES;
 use super::keys::{Checkout, Command, Match, Stroke};
 use super::rows::{Row, Tab};
 use super::space::{Direction, Key, Space};
-use super::usage::Span;
 use super::{App, Ask, Hit, Prompt, Reading, Screen, Spot};
 use crate::source::Kind;
 
@@ -221,8 +220,8 @@ impl App {
             return false;
         }
         match key.code {
-            KeyCode::Char('H') => self.span = Span::Day,
-            KeyCode::Char('L') => self.span = Span::Week,
+            KeyCode::Char('H') => self.span = self.span.step(false),
+            KeyCode::Char('L') => self.span = self.span.step(true),
             KeyCode::Char('l') | KeyCode::Right => self.period = self.period.step(true),
             KeyCode::Char('h') | KeyCode::Left => self.period = self.period.step(false),
             KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up => {
