@@ -1,10 +1,8 @@
 //! How busy this machine is.
 
-use std::path::Path;
-
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sysinfo::{DiskRefreshKind, Disks, System};
+use sysinfo::System;
 
 use crate::gpu::Gpus;
 
@@ -55,7 +53,6 @@ impl Load {
 
 pub struct Meter {
     system: System,
-    disks: Disks,
     gpus: Gpus,
 }
 
@@ -65,7 +62,6 @@ impl Meter {
         system.refresh_cpu_usage();
         Ok(Self {
             system,
-            disks: Disks::new()?,
             gpus: Gpus::new(),
         })
     }
@@ -74,29 +70,19 @@ impl Meter {
     pub fn read(&mut self) -> Load {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
-        let storage = DiskRefreshKind::nothing().with_storage();
-        self.disks.refresh_specifics(true, storage);
-        let home = std::env::home_dir().unwrap_or_default();
-        let disk = self
-            .disks
-            .iter()
-            .filter(|disk| home.starts_with(disk.mount_point()))
-            .max_by_key(|disk| depth(disk.mount_point()));
         let used = |total: u64, free: u64| {
             let used = total.saturating_sub(free) * 100;
             used.checked_div(total).unwrap_or(0) as u8
         };
+        let home = std::env::home_dir().unwrap_or_default();
+        let disk = rustix::fs::statvfs(&home).ok();
         let (gpu, gpu_memory) = self.gpus.read();
         Load {
             gpu,
             gpu_memory,
             cpu: self.system.global_cpu_usage().round() as u8,
             memory: used(self.system.total_memory(), self.system.available_memory()),
-            disk: disk.map_or(0, |disk| used(disk.total_space(), disk.available_space())),
+            disk: disk.map_or(0, |disk| used(disk.f_blocks, disk.f_bavail)),
         }
     }
-}
-
-fn depth(path: &Path) -> usize {
-    path.components().count()
 }

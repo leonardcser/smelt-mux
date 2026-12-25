@@ -10,6 +10,7 @@ crossterm = { version = "0.29", features = ["osc52"] }
 ignore = "0.4.35"
 libc = "0.2.192"
 nucleo-matcher = "0.3.1"
+rustix = { version = "1.1.7", features = ["fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 smelt-control = { git = "https://github.com/leonardcser/smelt", branch = "main", version = "0.0.0-dev" }
@@ -17,7 +18,7 @@ smelt-pty = { git = "https://github.com/leonardcser/smelt", branch = "main", ver
 smelt-style = { git = "https://github.com/leonardcser/smelt", branch = "main", version = "0.7.0" }
 smelt-term = { git = "https://github.com/leonardcser/smelt", branch = "main", version = "0.11.0" }
 smelt-worktree = { git = "https://github.com/leonardcser/smelt", branch = "main", version = "0.0.0-dev" }
-sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "process", "signal", "sync", "time"] }
 toml = "1.2.3"
 

@@ -61,7 +61,7 @@ pub fn keep_recording() -> Result<()> {
     Ok(())
 }
 
-/// Records for ever, unless another process does already.
+/// Records until its directory is gone, unless another process does already.
 pub async fn record() -> Result<()> {
     let directory = directory()?;
     let lock = File::create(directory.join("lock"))?;
@@ -76,6 +76,9 @@ pub async fn record() -> Result<()> {
     let mut last_ms = nearest_step(now_ms()?);
     loop {
         sleep(READING).await;
+        if !directory.exists() {
+            return Ok(());
+        }
         readings.push(meter.read());
         let now = now_ms()?;
         let (Some(load), true) = (Load::mean(&readings), now >= last_ms + STEP_MS) else {

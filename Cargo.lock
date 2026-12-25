@@ -1145,6 +1145,7 @@ dependencies = [
  "libc",
  "nucleo-matcher",
  "nvml-wrapper",
+ "rustix",
  "serde",
  "serde_json",
  "smelt-control",
