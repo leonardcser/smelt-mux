@@ -95,6 +95,8 @@ fn a_linked_worktree_belongs_to_its_main_checkout() {
     let home = home.path().canonicalize().unwrap();
     let git = |args: &[&str]| {
         let mut git = Command::new("git");
+        // Whatever the config of the user says, such as to sign.
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null");
         git.args(["-c", "user.name=me", "-c", "user.email=me@example.invalid"]);
         let done = git.arg("-C").arg(&home).args(args).output().unwrap();
         assert!(done.status.success());

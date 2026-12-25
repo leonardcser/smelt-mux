@@ -208,11 +208,6 @@ impl App {
         }
     }
 
-    /// Whether the prefix still counts only for a key that repeats.
-    pub fn is_repeating(&self) -> bool {
-        self.repeat.is_some()
-    }
-
     pub fn command(&mut self, command: &Command) {
         match command {
             Command::Agents => self.toggle_list(Tab::Agents),

@@ -404,7 +404,7 @@ impl Painter<'_> {
             }
             Row::Agent(key) => {
                 if let Some(item) = app.items.get(key) {
-                    app.agent_row(slice, row, (key, item), at, selected);
+                    app.agent_row(slice, row, (key, item), selected);
                 }
             }
         }
@@ -466,7 +466,8 @@ impl Painter<'_> {
             slice.put_str(col, 0, hint, bar.fg(DIM));
             return;
         }
-        if !app.strokes.is_empty() && !app.is_repeating() {
+        // After the prefix all stays as it is, like in tmux.
+        if !app.strokes.is_empty() && app.strokes[0] != app.keys.prefix {
             let col = badge(slice, &label(&app.strokes), AGENT);
             self.next_keys(slice, col);
             return;
@@ -595,24 +596,12 @@ impl Painter<'_> {
         parts
     }
 
-    /// The bindings that may follow the keys so far. After the prefix that is
-    /// nearly all of them, so only a few to start with show.
+    /// The bindings that may follow the keys so far.
     fn next_keys(&self, slice: &mut GridSlice<'_>, mut col: u16) {
         let app = self.app;
         let in_list = app.screen == Screen::List && !app.typing;
         let end = slice.width();
-        let all = app.strokes != [app.keys.prefix];
         for binding in app.keys.after(in_list, &app.strokes) {
-            let is_first_step = matches!(
-                binding.command,
-                Command::Agents
-                    | Command::Find
-                    | Command::NewWindow { at_end: false }
-                    | Command::Help
-            );
-            if !all && !is_first_step {
-                continue;
-            }
             let keys = label(&binding.strokes[app.strokes.len()..]);
             let width = display_width(&keys) + display_width(&binding.about) + 3;
             if col + width > end {
@@ -754,7 +743,6 @@ impl App {
         slice: &mut GridSlice<'_>,
         row: u16,
         (key, item): (&Key, &Item),
-        at: usize,
         selected: bool,
     ) {
         let status = self.saved.status(key, item);
@@ -767,7 +755,7 @@ impl App {
             _ => (fg(AGENT), fg(Color::DarkGrey)),
         };
         let (icon, color) = glyph(status, selected);
-        let mut col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
+        let col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
 
         let age = match item.state {
             State::Working => String::new(),
@@ -776,29 +764,12 @@ impl App {
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
-        let name = shorten(&item.name, end.saturating_sub(col));
-        slice.put_str(col, row, &name, text);
-        if item.worktree.is_empty() {
-            return;
-        }
-        // The worktrees line up for the agents of a project.
-        let near = |row: &&Row| matches!(row, Row::Agent(_));
-        let before = self.rows[..at].iter().rev().take_while(near);
-        let after = self.rows[at..].iter().take_while(near);
-        let widths = before.chain(after).filter_map(|row| match row {
-            Row::Agent(key) => Some(display_width(&self.items.get(key)?.name)),
-            _ => None,
-        });
-        let own = display_width(&name);
-        let aligned = widths.max().unwrap_or(0);
-        let room = end.saturating_sub(col);
-        col += if aligned + 4 <= room { aligned } else { own } + 2;
-        let room = end.saturating_sub(col);
-        if room < 2 {
-            return;
-        }
-        let style = if selected { dim } else { fg(WORKTREE) };
-        slice.put_str(col, row, &shorten(&item.label(), room), style);
+        let style = match selected || status.stashed || item.worktree.is_empty() {
+            true => text,
+            false => fg(WORKTREE),
+        };
+        let label = shorten(&item.label(), end.saturating_sub(col));
+        slice.put_str(col, row, &label, style);
     }
 
     /// What the finder found, with the matched characters marked. A long text

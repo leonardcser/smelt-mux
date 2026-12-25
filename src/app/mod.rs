@@ -1039,12 +1039,9 @@ impl App {
         };
         let agents = self.agents().map(|(key, item)| {
             let status = self.saved.status(key, item);
-            let mut text = format!("{}{}  {}", prefix(&key.machine), item.project, item.name);
-            if !item.worktree.is_empty() {
-                text.push_str(&format!("  ⎇ {}", item.worktree));
-            }
+            let label = item.label();
             Candidate {
-                text,
+                text: format!("{}{}  {label}", prefix(&key.machine), item.project),
                 near: if status.calls() { 72 } else { 54 },
                 place: Place::Agent(key.clone()),
             }

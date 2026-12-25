@@ -42,8 +42,8 @@ machines = ["dev", "gpu-box"]
 
 ## Keys
 
-The keys are those of tmux, with `C-a` as the prefix. Press it and wait to see
-what may follow, or `C-a ?` for all of them.
+The keys are those of tmux, with `C-a` as the prefix. `C-a ?` shows all of
+them.
 
 | Key                         | What it does                             |
 | --------------------------- | ---------------------------------------- |

@@ -24,7 +24,12 @@ impl Painter<'_> {
             col = self.pill(slice, (col, 1), period.label(), is_shown, hit);
         }
         if !app.usage.is_known() {
-            slice.put_str(2, 3, "adding up", fg(DIM));
+            let failed = app.usage.errors().count() == app.stations.len();
+            let text = match failed {
+                true => "no machine can tell what was used",
+                false => "adding up",
+            };
+            slice.put_str(2, 3, text, fg(DIM));
             self.machines(slice, 5);
             return;
         }
