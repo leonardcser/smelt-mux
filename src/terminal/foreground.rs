@@ -3,9 +3,12 @@
 /// Its name. `holder` is the process that runs the program of the terminal, which
 /// is its only child.
 pub fn program(holder: u32) -> Option<String> {
-    let child = system::child(holder)?;
-    // The one in front may just have ended.
-    let front = system::front(child).and_then(system::name);
+    let child = *system::children(holder).first()?;
+    // The first one of a pipe may have ended before the others.
+    let front = system::front(child).and_then(|group| {
+        let others = || system::members(group, child).into_iter().rev();
+        system::name(group).or_else(|| others().find_map(system::name))
+    });
     front.or_else(|| system::name(child))
 }
 
@@ -14,40 +17,66 @@ mod system {
     use std::ffi::CStr;
     use std::mem::{size_of, zeroed};
 
-    use libc::{PROC_PIDTBSDINFO, c_int, proc_bsdinfo, proc_listchildpids, proc_pidinfo};
+    use libc::{
+        PROC_PIDT_SHORTBSDINFO, PROC_PIDTBSDINFO, c_char, c_int, c_void, pid_t, proc_bsdinfo,
+        proc_bsdshortinfo, proc_listchildpids, proc_listpgrppids, proc_pidinfo,
+    };
 
-    pub fn child(of: u32) -> Option<u32> {
-        let mut children: [libc::pid_t; 8] = [0; 8];
-        let size = size_of_val(&children) as c_int;
+    type List = unsafe extern "C" fn(pid_t, *mut c_void, c_int) -> c_int;
+
+    fn listed(list: List, of: u32) -> Vec<u32> {
+        let mut found: [pid_t; 32] = [0; 32];
+        let size = size_of_val(&found) as c_int;
         // SAFETY: it writes at most `size` bytes.
-        unsafe { proc_listchildpids(of as libc::pid_t, children.as_mut_ptr().cast(), size) };
-        let first = children.into_iter().find(|child| *child > 0)?;
-        Some(first as u32)
+        unsafe { list(of as pid_t, found.as_mut_ptr().cast(), size) };
+        let found = found.into_iter().filter(|process| *process > 0);
+        found.map(|process| process as u32).collect()
     }
 
-    fn about(process: u32) -> Option<proc_bsdinfo> {
-        let size = size_of::<proc_bsdinfo>() as c_int;
-        // SAFETY: it fills in a value that is all numbers, of the size it is told.
+    pub fn children(of: u32) -> Vec<u32> {
+        listed(proc_listchildpids, of)
+    }
+
+    pub fn members(group: u32, _shell: u32) -> Vec<u32> {
+        listed(proc_listpgrppids, group)
+    }
+
+    /// What the system tells of a process in a `T`, which must be the one for
+    /// `kind` and valid if it is all zeros.
+    unsafe fn about<T>(process: u32, kind: c_int) -> Option<T> {
+        let size = size_of::<T>() as c_int;
+        // SAFETY: it writes at most `size` bytes.
         unsafe {
-            let mut about: proc_bsdinfo = zeroed();
+            let mut about: T = zeroed();
             let to = (&raw mut about).cast();
-            let written = proc_pidinfo(process as c_int, PROC_PIDTBSDINFO, 0, to, size);
+            let written = proc_pidinfo(process as c_int, kind, 0, to, size);
             (written == size).then_some(about)
         }
     }
 
     pub fn front(process: u32) -> Option<u32> {
-        Some(about(process)?.e_tpgid).filter(|group| *group > 0)
+        // SAFETY: the type is the one for this kind and all numbers.
+        let about: proc_bsdinfo = unsafe { about(process, PROC_PIDTBSDINFO)? };
+        Some(about.e_tpgid).filter(|group| *group > 0)
     }
 
     pub fn name(process: u32) -> Option<String> {
-        let about = about(process)?;
-        let text = |name: &[libc::c_char]| {
-            let bytes: Vec<_> = name.iter().map(|byte| *byte as u8).collect();
-            let text = CStr::from_bytes_until_nul(&bytes).ok()?;
-            Some(text.to_string_lossy().into_owned()).filter(|text| !text.is_empty())
+        // SAFETY: the types are the ones for these kinds and all numbers.
+        let (long, short): (Option<proc_bsdinfo>, Option<proc_bsdshortinfo>) = unsafe {
+            (
+                about(process, PROC_PIDTBSDINFO),
+                about(process, PROC_PIDT_SHORTBSDINFO),
+            )
         };
-        text(&about.pbi_name).or_else(|| text(&about.pbi_comm))
+        // Of a process of another user, only the short one is told.
+        long.and_then(|about| text(&about.pbi_name).or_else(|| text(&about.pbi_comm)))
+            .or_else(|| text(&short?.pbsi_comm))
+    }
+
+    fn text(name: &[c_char]) -> Option<String> {
+        let bytes: Vec<_> = name.iter().map(|byte| *byte as u8).collect();
+        let text = CStr::from_bytes_until_nul(&bytes).ok()?.to_string_lossy();
+        (!text.is_empty()).then(|| text.into_owned())
     }
 }
 
@@ -55,21 +84,37 @@ mod system {
 mod system {
     use std::fs;
 
-    pub fn child(of: u32) -> Option<u32> {
+    pub fn children(of: u32) -> Vec<u32> {
         // A child belongs to the thread that started it.
-        let threads = fs::read_dir(format!("/proc/{of}/task")).ok()?;
-        threads.flatten().find_map(|thread| {
-            let children = fs::read_to_string(thread.path().join("children")).ok()?;
-            children.split_whitespace().next()?.parse().ok()
-        })
+        let threads = fs::read_dir(format!("/proc/{of}/task"));
+        let threads = threads.into_iter().flatten().flatten();
+        let children = threads.filter_map(|it| fs::read_to_string(it.path().join("children")).ok());
+        let children = children.flat_map(|line| {
+            let ids = line.split_whitespace().filter_map(|id| id.parse().ok());
+            ids.collect::<Vec<_>>()
+        });
+        children.collect()
+    }
+
+    /// The processes that `shell` runs in a group.
+    pub fn members(group: u32, shell: u32) -> Vec<u32> {
+        let mut children = children(shell);
+        children.retain(|child| number(*child, 2) == Some(group));
+        children
     }
 
     pub fn front(process: u32) -> Option<u32> {
+        number(process, 5)
+    }
+
+    /// One of the numbers about a process that `proc(5)` lists after its name. None
+    /// if it is not positive.
+    fn number(process: u32, at: usize) -> Option<u32> {
         let about = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
-        // Its name comes first, in parentheses, and may contain anything.
+        // The name is in parentheses, and may contain anything.
         let (_, rest) = about.rsplit_once(')')?;
-        let group: i32 = rest.split_whitespace().nth(5)?.parse().ok()?;
-        group.try_into().ok().filter(|group| *group > 0)
+        let number = rest.split_whitespace().nth(at)?.parse().ok()?;
+        (number > 0).then_some(number)
     }
 
     pub fn name(process: u32) -> Option<String> {

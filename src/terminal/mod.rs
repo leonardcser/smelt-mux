@@ -114,14 +114,17 @@ struct Files {
 
 impl Files {
     fn of(id: &str) -> Result<Self> {
-        let directory = directory()?;
+        Ok(Self::within(&directory()?, id))
+    }
+
+    fn within(directory: &Path, id: &str) -> Self {
         let file = |kind| directory.join(format!("{id}.{kind}"));
-        Ok(Self {
+        Self {
             record: file("json"),
             lock: file("lock"),
             socket: file("sock"),
             log: file("log"),
-        })
+        }
     }
 
     /// The record, if the terminal still lives. What a dead one left goes.
@@ -297,7 +300,8 @@ impl Warm {
 /// The terminals of this machine, oldest first.
 pub fn list() -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    for entry in fs::read_dir(directory()?)? {
+    let directory = directory()?;
+    for entry in fs::read_dir(&directory)? {
         let name = entry?.file_name();
         let Some(id) = Path::new(&name)
             .extension()
@@ -306,7 +310,7 @@ pub fn list() -> Result<Vec<Record>> {
         else {
             continue;
         };
-        if let Some(mut record) = Files::of(id)?.read()? {
+        if let Some(mut record) = Files::within(&directory, id).read()? {
             record.program = foreground::program(record.pid).unwrap_or_default();
             records.push(record);
         }
