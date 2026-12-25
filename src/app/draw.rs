@@ -576,7 +576,7 @@ impl Painter<'_> {
         parts
     }
 
-    /// The windows of the project in front.
+    /// The windows of the project in front. They have names only if all fit.
     fn windows(&mut self, slice: &mut GridSlice<'_>, space: &Space) -> u16 {
         let badge = Style::new().bg(BADGE).bold();
         let mut col = slice.put_str(0, 0, " ", badge);
@@ -586,19 +586,12 @@ impl Painter<'_> {
         }
         let project = format!("{} ", space.project);
         col = slice.put_str(col, 0, &project, badge.fg(Color::White)) + 1;
-        // As wide as they all fit, but still to be told apart.
-        let names = space
-            .windows
-            .iter()
-            .map(|window| self.app.window_name(window));
-        let names: Vec<_> = names.map(|name| shorten(&name, 28)).collect();
+        let windows = space.windows.iter();
+        let names: Vec<_> = windows.map(|it| self.app.window_name(it)).collect();
         // The number, the glyph and the gap around each.
         let widths = names.iter().map(|name| display_width(name) + 6);
         let room = slice.width().saturating_sub(col + 12);
-        let each = match widths.sum::<u16>() <= room {
-            true => 28,
-            false => (room / names.len().max(1) as u16).saturating_sub(6).max(4),
-        };
+        let has_names = widths.sum::<u16>() <= room;
         for (at, (window, name)) in space.windows.iter().zip(&names).enumerate() {
             let active = at == space.active;
             let style = match active {
@@ -606,16 +599,17 @@ impl Painter<'_> {
                 false => fg(QUIET).bg(BAR),
             };
             let start = col;
-            col = slice.put_str(col, 0, &format!("{} ", at + 1), style);
+            col = slice.put_str(col, 0, &(at + 1).to_string(), style);
             let (glyph, color) = self.app.window_glyph(window);
-            if glyph != TERMINAL {
-                col = slice.put_str(col, 0, &format!("{glyph} "), style.fg(color));
+            if glyph != TERMINAL || !has_names {
+                col = slice.put_str(col, 0, &format!(" {glyph}"), style.fg(color));
             }
-            let mut name = shorten(name, each);
+            if has_names {
+                col = slice.put_str(col, 0, &format!(" {name}"), style);
+            }
             if window.zoomed {
-                name.push_str(" Z");
+                col = slice.put_str(col, 0, " Z", style);
             }
-            col = slice.put_str(col, 0, &name, style);
             let place = Rect::new(start, 0, col.saturating_sub(start), 1);
             self.hits
                 .record_local(slice.grid_rect(), place, Hit::Window(at));
