@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use smelt_control::{UsageBy, UsageGroup, UsageQuery, UsageTotal};
 
 use super::state::now_ms;
-use crate::history::DAY_MS;
+use crate::history::{DAY_MS, KEPT_MS};
 
 /// The usage of every machine by day, model and project.
 #[derive(Default)]
@@ -33,6 +33,17 @@ impl Period {
         }
     }
 
+    /// The next longer one, or the next shorter one.
+    pub fn step(self, longer: bool) -> Self {
+        let at = Self::EACH.iter().position(|period| *period == self);
+        let at = at.unwrap_or(0);
+        let to = match longer {
+            true => (at + 1).min(Self::EACH.len() - 1),
+            false => at.saturating_sub(1),
+        };
+        Self::EACH[to]
+    }
+
     /// The first day of it.
     fn start(self, today: u64) -> u64 {
         match self {
@@ -44,7 +55,7 @@ impl Period {
     }
 }
 
-/// What a chart shows of each day.
+/// What the page compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Measure {
     Tokens,
@@ -54,10 +65,17 @@ pub enum Measure {
 impl Measure {
     pub const EACH: [Self; 2] = [Self::Tokens, Self::Cost];
 
-    pub fn title(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Tokens => "Tokens",
-            Self::Cost => "Cost",
+            Self::Tokens => "tokens",
+            Self::Cost => "cost",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Tokens => Self::Cost,
+            Self::Cost => Self::Tokens,
         }
     }
 
@@ -73,6 +91,31 @@ impl Measure {
         match self {
             Self::Tokens => short(value as u64),
             Self::Cost => dollars(value),
+        }
+    }
+}
+
+/// How far back the load shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    Day,
+    Week,
+}
+
+impl Span {
+    pub const EACH: [Self; 2] = [Self::Day, Self::Week];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day => "24 hours",
+            Self::Week => "7 days",
+        }
+    }
+
+    pub fn ms(self) -> u64 {
+        match self {
+            Self::Day => DAY_MS,
+            Self::Week => KEPT_MS,
         }
     }
 }
@@ -161,8 +204,8 @@ impl Usage {
         total
     }
 
-    /// The lines for each `part`, the largest first.
-    pub fn parts(&self, period: Period, part: Part) -> Vec<(String, UsageTotal)> {
+    /// The lines for each `part`, the largest by `measure` first.
+    pub fn parts(&self, period: Period, part: Part, measure: Measure) -> Vec<(String, UsageTotal)> {
         let mut parts = BTreeMap::<String, UsageTotal>::new();
         for (machine, row) in self.rows(period.start(today())) {
             let name = match part {
@@ -175,7 +218,10 @@ impl Usage {
                 .or_default() += row.total;
         }
         let mut parts: Vec<_> = parts.into_iter().collect();
-        parts.sort_by_key(|(_, total)| std::cmp::Reverse(tokens(total)));
+        parts.sort_by(|(_, one), (_, other)| {
+            let (one, other) = (measure.of(one), measure.of(other));
+            other.total_cmp(&one)
+        });
         parts
     }
 
@@ -278,7 +324,7 @@ mod tests {
 
         let used = |period| tokens(&usage.total(period));
         assert_eq!(Period::EACH.map(used), [108, 110, 111, 111]);
-        let machines = usage.parts(Period::Week, Part::Machine);
+        let machines = usage.parts(Period::Week, Part::Machine, Measure::Tokens);
         assert_eq!(machines[0].0, "n");
         assert_eq!(tokens(&machines[1].1), 10);
         let days: Vec<_> = usage.days(3).iter().map(|(_, day)| tokens(day)).collect();

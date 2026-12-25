@@ -49,7 +49,7 @@ use rows::{Row, Section, Tab};
 use space::{Key, Pane, Space};
 use start::Spot;
 use state::{Marked, Saved};
-use usage::{Period, Usage};
+use usage::{Measure, Period, Span, Usage};
 use views::{Fate, Views};
 
 pub use run::run;
@@ -162,6 +162,8 @@ pub enum Hit {
     Pane(Key),
     Popup,
     Period(Period),
+    Measure(Measure),
+    Span(Span),
     /// A bar of the usage page.
     Day(u64),
     /// A part of the time that the load is known for, by its start.
@@ -176,6 +178,9 @@ pub struct App {
     pub views: Views,
     pub usage: Usage,
     pub period: Period,
+    pub measure: Measure,
+    /// How far back the load shows.
+    pub span: Span,
 
     pub screen: Screen,
     pub tab: Tab,
@@ -287,6 +292,8 @@ impl App {
             views: Views::default(),
             usage: Usage::default(),
             period: Period::Month,
+            measure: Measure::Tokens,
+            span: Span::Day,
             screen,
             tab: Tab::Agents,
             rows: Vec::new(),

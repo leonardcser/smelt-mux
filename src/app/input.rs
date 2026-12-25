@@ -11,10 +11,10 @@ use smelt_term::layout::SplitSize;
 use smelt_term::{SplitPane, Surface};
 
 use super::draw::PANES;
-use super::keys::{Checkout, Command, Match};
+use super::keys::{Checkout, Command, Match, Stroke};
 use super::rows::{Row, Tab};
 use super::space::{Direction, Key, Space};
-use super::usage::Period;
+use super::usage::Span;
 use super::{App, Ask, Hit, Prompt, Reading, Screen, Spot};
 use crate::source::Kind;
 
@@ -157,20 +157,8 @@ impl App {
             return;
         }
         let in_list = self.is_in_list();
-        if in_list && self.tab == Tab::Usage && self.strokes.is_empty() {
-            let at = Period::EACH
-                .iter()
-                .position(|period| *period == self.period);
-            let at = at.unwrap_or(0);
-            let to = match key.code {
-                KeyCode::Char('l') | KeyCode::Right => at + 1,
-                KeyCode::Char('h') | KeyCode::Left => at.saturating_sub(1),
-                _ => usize::MAX,
-            };
-            if to != usize::MAX {
-                self.period = Period::EACH[to.min(Period::EACH.len() - 1)];
-                return;
-            }
+        if in_list && self.tab == Tab::Usage && self.strokes.is_empty() && self.usage_key(key) {
+            return;
         }
         if in_list
             && self.strokes.is_empty()
@@ -224,6 +212,25 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Whether the usage page takes the key.
+    fn usage_key(&mut self, key: KeyEvent) -> bool {
+        let key = Stroke::from(key).event();
+        if !key.modifiers.is_empty() {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('H') => self.span = Span::Day,
+            KeyCode::Char('L') => self.span = Span::Week,
+            KeyCode::Char('l') | KeyCode::Right => self.period = self.period.step(true),
+            KeyCode::Char('h') | KeyCode::Left => self.period = self.period.step(false),
+            KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up => {
+                self.measure = self.measure.other();
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub fn command(&mut self, command: &Command) {
@@ -922,6 +929,8 @@ impl App {
             Hit::Day(_) | Hit::Time(_) => {}
             Hit::Tab(tab) => self.show_list(tab),
             Hit::Period(period) => self.period = period,
+            Hit::Measure(measure) => self.measure = measure,
+            Hit::Span(span) => self.span = span,
             Hit::Window(window) => {
                 if let Some(space) = self.space_mut() {
                     space.select(window);

@@ -129,10 +129,14 @@ such as `rg` and `fd` read that file too.
 ## Usage
 
 `C-a U` adds up the tokens and the cost of every session on every machine, by
-day, model, project and machine. Below, it shows how busy each machine is and was
-in the last 7 days, or in the last 24 hours if you choose today. Where nothing
-shows, the machine was off or asleep. Point at a time to see its numbers. The
-bottom line shows how busy the machine of what you look at is now.
+day, model, project and machine. `h` and `l` change the period, `j` and `k`
+switch between tokens and cost.
+
+Below, it shows how busy each machine is and was in the last 24 hours, or in the
+last 7 days after `L`. `H` goes back. Where nothing shows, the machine was off or
+asleep. Point at a time to see its numbers.
+
+The bottom line shows how busy the machine of what you look at is now.
 
 ## For agents
 

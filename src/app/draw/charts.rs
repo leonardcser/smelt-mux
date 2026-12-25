@@ -1,11 +1,11 @@
 //! The usage page: what all machines used, and how they are.
 
-use smelt_style::style::{Color, Style};
+use smelt_style::style::Color;
 use smelt_term::display_width;
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
-use super::{AGENT, DIM, Painter, QUIET, RULE, fg, shorten};
+use super::{AGENT, COST, DIM, Painter, QUIET, RULE, fg, shorten};
 use crate::app::Hit;
 use crate::app::usage::{Measure, Part, Period, date, input, price, short, tokens};
 
@@ -15,6 +15,15 @@ const BARS: u16 = 8;
 const SCALE: u16 = 7;
 /// How many models or projects always show, if there are as many.
 const LEAST: u16 = 3;
+
+impl Measure {
+    fn color(self) -> Color {
+        match self {
+            Self::Tokens => AGENT,
+            Self::Cost => COST,
+        }
+    }
+}
 
 impl Painter<'_> {
     pub(super) fn usage(&mut self, slice: &mut GridSlice<'_>) {
@@ -49,27 +58,18 @@ impl Painter<'_> {
             slice.put_str(col, 4, name, fg(DIM));
             col += display_width(&value).max(display_width(name)) + 4;
         }
-        let width = slice.width().saturating_sub(4) / Measure::EACH.len() as u16;
-        for (at, measure) in Measure::EACH.into_iter().enumerate() {
-            let left = 2 + at as u16 * width;
-            self.days(slice, (left, 6), width.saturating_sub(3), measure);
-        }
+        self.days(slice, 6);
         let row = 6 + BARS + 4;
         let row = self.parts(slice, row);
         self.machines(slice, row);
     }
 
-    /// What each day took as bars, in the cells from `left` on.
-    fn days(
-        &mut self,
-        slice: &mut GridSlice<'_>,
-        (left, top): (u16, u16),
-        width: u16,
-        measure: Measure,
-    ) {
+    /// What each day took as bars.
+    fn days(&mut self, slice: &mut GridSlice<'_>, top: u16) {
         let app = self.app;
-        let start = left + SCALE;
-        let room = width.saturating_sub(SCALE);
+        let measure = app.measure;
+        let start = 2 + SCALE;
+        let room = slice.width().saturating_sub(start + 2);
         let count = match app.period {
             Period::Today | Period::Week => 7,
             Period::Month => 30,
@@ -84,11 +84,17 @@ impl Painter<'_> {
 
         let is_hovered = |day: u64| matches!(app.hovered, Some(Hit::Day(at)) if at == day);
         let hovered = days.iter().find(|(day, _)| is_hovered(*day));
-        let title = fg(Color::White).bold();
-        let col = slice.put_str(left, top, measure.title(), title) + 2;
+        let mut col = 1;
+        for each in Measure::EACH {
+            let hit = Hit::Measure(each);
+            col = self.pill(slice, (col, top), each.label(), each == measure, hit);
+        }
+        col += 1;
         if let Some((day, used)) = hovered {
-            let text = format!("{}  {}", date(*day), measure.text(measure.of(used)));
-            slice.put_str(col, top, &text, fg(AGENT));
+            let (tokens, cost) = (short(tokens(used)), price(used));
+            col = slice.put_str(col, top, &date(*day), fg(Color::White)) + 2;
+            col = slice.put_str(col, top, &format!("{tokens} tokens"), fg(AGENT)) + 2;
+            slice.put_str(col, top, &cost, fg(COST));
         } else {
             slice.put_str(col, top, &format!("last {} days", days.len()), fg(DIM));
         }
@@ -103,7 +109,7 @@ impl Painter<'_> {
             let col = start + at as u16 * each;
             let color = match is_hovered(*day) {
                 true => Color::White,
-                false => AGENT,
+                false => measure.color(),
             };
             let share = match most > 0.0 {
                 true => measure.of(used) / most,
@@ -134,6 +140,7 @@ impl Painter<'_> {
     /// What used the most, side by side. Returns the row below.
     fn parts(&self, slice: &mut GridSlice<'_>, top: u16) -> u16 {
         let app = self.app;
+        let measure = app.measure;
         let parts = [
             ("By model", Part::Model),
             ("By project", Part::Project),
@@ -148,21 +155,33 @@ impl Painter<'_> {
         for (at, (title, part)) in parts.into_iter().enumerate() {
             let col = 2 + at as u16 * width;
             slice.put_str(col, top, title, fg(Color::White).bold());
-            let lines = app.usage.parts(app.period, part);
-            let most = lines.first().map_or(0, |(_, total)| tokens(total));
+            let lines = app.usage.parts(app.period, part, measure);
+            let most = lines.first().map_or(0.0, |(_, total)| measure.of(total));
             most_rows = most_rows.max(lines.len().min(rows.into()) as u16);
             for (row, (name, total)) in (top + 1..).zip(lines.iter().take(rows.into())) {
-                let used = tokens(total);
                 // Name, bar, tokens and cost, with a gap to the next column.
                 let numbers = 16;
                 let room = width.saturating_sub(numbers + 3);
                 let names = (room * 3 / 5).max(8).min(room);
                 slice.put_str(col, row, &shorten(name, names), fg(QUIET));
                 let bars = room.saturating_sub(names + 1);
-                let eighths = (used * u64::from(bars) * 8).div_ceil(most.max(1));
-                put_line(slice, (col + names + 1, row), eighths);
-                let text = format!("{:>7}{:>9}", short(used), price(total));
-                slice.put_str(col + room + 1, row, &text, fg(Color::White));
+                let share = match most > 0.0 {
+                    true => measure.of(total) / most,
+                    false => 0.0,
+                };
+                let cells = (share * f64::from(bars)).ceil() as u16;
+                put_line(slice, (col + names + 1, row), cells, measure.color());
+                let style = |shown| {
+                    fg(if shown == measure {
+                        Color::White
+                    } else {
+                        QUIET
+                    })
+                };
+                let used = format!("{:>7}", short(tokens(total)));
+                let end = slice.put_str(col + room + 1, row, &used, style(Measure::Tokens));
+                let cost = format!("{:>9}", price(total));
+                slice.put_str(end, row, &cost, style(Measure::Cost));
             }
         }
         top + most_rows + 2
@@ -192,10 +211,9 @@ pub(super) fn put_bar(
 }
 
 /// A bar that starts at a cell and goes right.
-fn put_line(slice: &mut GridSlice<'_>, (col, row): (u16, u16), eighths: u64) {
+fn put_line(slice: &mut GridSlice<'_>, (col, row): (u16, u16), cells: u16, color: Color) {
     // Half as high as the row, so the bars of a table stay apart.
-    let cells = (eighths.div_ceil(8)) as u16;
     for x in col..col + cells {
-        slice.set(x, row, '▄', Style::new().fg(AGENT));
+        slice.set(x, row, '▄', fg(color));
     }
 }

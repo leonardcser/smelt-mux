@@ -47,6 +47,7 @@ const AGENT: Color = rgb(234, 179, 8);
 const WORKING: Color = rgb(217, 119, 6);
 const UNREAD: Color = rgb(155, 155, 245);
 const WORKTREE: Color = rgb(170, 100, 30);
+const COST: Color = rgb(74, 170, 110);
 const MATCH: Color = rgb(255, 140, 0);
 
 /// Marks a window without an agent.
@@ -646,7 +647,11 @@ impl Painter<'_> {
             hint("C-g", "back");
         } else if app.screen == Screen::List {
             match app.tab {
-                Tab::Usage => hint("h l", "period"),
+                Tab::Usage => {
+                    hint("h l", "period");
+                    hint("j k", "tokens or cost");
+                    hint("H L", "load");
+                }
                 Tab::Agents => hint(&key(Command::Type), "type"),
                 Tab::Projects => {}
             }

@@ -9,9 +9,9 @@ use smelt_term::grid::GridSlice;
 use super::charts::put_bar;
 use super::{AGENT, DIM, Painter, QUIET, fg, level, load, put_all, shorten};
 use crate::app::state::now_ms;
-use crate::app::usage::Period;
+use crate::app::usage::Span;
 use crate::app::{Hit, Link, Station};
-use crate::history::{DAY_MS, KEPT_MS, STEP_MS, means};
+use crate::history::{STEP_MS, means};
 use crate::load::Load;
 
 /// The rows for the processor: as many as fit of the first to the last.
@@ -41,14 +41,20 @@ impl Painter<'_> {
     /// How busy each machine is and was, and what it cannot tell.
     pub(super) fn machines(&mut self, slice: &mut GridSlice<'_>, top: u16) {
         let app = self.app;
-        let col = slice.put_str(2, top, "Load", fg(Color::White).bold()) + 2;
+        let mut col = slice.put_str(2, top, "Load", fg(Color::White).bold()) + 1;
         let Some(tall) = self.tall(slice.height().saturating_sub(top)) else {
             self.lines(slice, top + 1);
             return;
         };
-        let (span, name, hours) = match app.period {
-            Period::Today => (DAY_MS, "last 24 hours", 4),
-            _ => (KEPT_MS, "last 7 days", 24),
+        for each in Span::EACH {
+            let is_shown = each == app.span;
+            col = self.pill(slice, (col, top), each.label(), is_shown, Hit::Span(each));
+        }
+        let span = app.span.ms();
+        // Between the times below.
+        let hours = match app.span {
+            Span::Day => 4,
+            Span::Week => 24,
         };
         let room = slice.width().saturating_sub(LEFT + 2);
         let count = u64::from(room).min(span / STEP_MS);
@@ -56,10 +62,9 @@ impl Painter<'_> {
         let time = |at: u64| end - span + span * at / count;
         let is_hovered = |at: u64| matches!(app.hovered, Some(Hit::Time(ms)) if ms == time(at));
         let hovered = (0..count).find(|at| is_hovered(*at));
-        match hovered {
-            Some(at) => slice.put_str(col, top, &moment(time(at)), fg(AGENT)),
-            None => slice.put_str(col, top, name, fg(DIM)),
-        };
+        if let Some(at) = hovered {
+            slice.put_str(col + 1, top, &moment(time(at)), fg(Color::White));
+        }
 
         let mut row = top + 1;
         for station in &app.stations {
