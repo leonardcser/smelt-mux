@@ -1,21 +1,29 @@
 //! The terminals of a machine, as the smelt-mux there runs them.
 
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use smelt_pty::Terminal;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::time::sleep;
 
-use super::{Events, Item, Kind, Later, News, Source, State};
+use super::{Events, Item, Kind, Later, New, News, Size, Source, State};
 use crate::machine::Machine;
 use crate::report::Line;
-use crate::terminal::Record;
+use crate::terminal::{Answer, Ask, Record};
 
 /// How long to wait before asking a machine again that did not answer.
 const RETRY: Duration = Duration::from_secs(5);
 
-pub struct Terminals(pub Machine);
+/// The name of one that has no other.
+const SHELL: &str = "shell";
+
+pub struct Terminals {
+    machine: Machine,
+    helpers: Helpers,
+}
 
 impl Source for Terminals {
     fn name(&self) -> &'static str {
@@ -30,6 +38,7 @@ impl Source for Terminals {
         Box::pin(async move {
             loop {
                 let error = self.follow(&tell).await;
+                self.helpers.dismiss();
                 tell(News::Lost(error));
                 sleep(RETRY).await;
             }
@@ -37,46 +46,66 @@ impl Source for Terminals {
     }
 
     fn show(&self, id: &str, events: Events) -> Result<Terminal, String> {
-        let mut command = self.0.command(&["terminal", "connect", id])?;
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        let input = child.stdin.take().expect("piped");
-        let output = child.stdout.take().expect("piped");
-        // The runtime reaps it once the terminal closes the pipes.
-        tokio::spawn(async move { child.wait().await });
-        Ok(Terminal::attach(tokio::io::join(output, input), events))
+        let (here, there) = tokio::io::duplex(64 * 1024);
+        let (helpers, ask) = (self.helpers.clone(), Ask::Attach(id.to_owned()));
+        tokio::spawn(async move {
+            // Without an answer the terminal here is lost, and tried again.
+            let Ok((_, stream)) = helpers.ask(&ask).await else {
+                return;
+            };
+            let (mut said, mut typed) = tokio::io::split(stream);
+            let (mut input, mut output) = tokio::io::split(there);
+            // Once one side is gone, the pipes close, which ends the helper.
+            tokio::select! {
+                _ = tokio::io::copy(&mut said, &mut output) => {}
+                _ = tokio::io::copy(&mut input, &mut typed) => {}
+            }
+        });
+        Ok(Terminal::attach(here, events))
     }
 
-    fn start(&self, cwd: &str) -> Later<'_, Result<String, String>> {
-        let cwd = format!("--cwd={cwd}");
+    fn start(
+        &self,
+        cwd: &str,
+        size: Option<Size>,
+        events: Events,
+    ) -> Later<'_, Result<New, String>> {
+        let ask = Ask::Start(cwd.into(), size);
         Box::pin(async move {
-            let printed = self.0.ask(&["terminal", "start", &cwd]).await?;
-            // A login shell may print something first.
-            let id = printed.trim().lines().last();
-            id.map(str::to_owned).ok_or_else(|| "it has no ID".into())
+            let (id, stream) = self.helpers.ask(&ask).await?;
+            let terminal = Some(Terminal::attach(stream, events));
+            Ok(New {
+                id,
+                name: SHELL.into(),
+                terminal,
+            })
         })
     }
 
     /// Its program is gone, but there is a shell in the same directory.
     fn revive(&self, _id: &str, cwd: &str) -> Later<'_, Result<String, String>> {
-        self.start(cwd)
+        let ask = Ask::Start(cwd.into(), None);
+        Box::pin(async move { Ok(self.helpers.ask(&ask).await?.0) })
     }
 
     fn stop(&self, id: &str, _now: bool) -> Later<'_, Result<(), String>> {
         let id = id.to_owned();
-        Box::pin(async move { self.0.ask(&["terminal", "stop", &id]).await.map(drop) })
+        Box::pin(async move { self.machine.ask(&["terminal", "stop", &id]).await.map(drop) })
     }
 }
 
 impl Terminals {
+    pub fn new(machine: Machine) -> Self {
+        let helpers = Helpers {
+            machine: machine.clone(),
+            spare: Arc::default(),
+        };
+        Self { machine, helpers }
+    }
+
     /// Tells what the machine reports until it stops, and returns why it did.
     async fn follow(&self, tell: &(dyn Fn(News) + Send + Sync)) -> String {
-        let mut command = match self.0.command(&["watch"]) {
+        let mut command = match self.machine.command(&["watch"]) {
             Ok(command) => command,
             Err(error) => return error,
         };
@@ -95,6 +124,7 @@ impl Terminals {
             // A login shell may print something first.
             match serde_json::from_str(&line) {
                 Ok(Line::Report(report)) => {
+                    self.helpers.prepare();
                     tell(News::Machine(report.load, report.home));
                     let terminals = report.terminals.into_iter();
                     tell(News::Items(terminals.map(item).collect()));
@@ -104,13 +134,117 @@ impl Terminals {
                 Err(_) => {}
             }
         }
-        let mut printed = String::new();
-        let errors = child.stderr.take().expect("piped");
-        let _ = errors.take(4096).read_to_string(&mut printed).await;
-        match printed.trim().lines().last() {
-            Some(reason) => reason.to_owned(),
-            None => "the connection ended".into(),
+        last_line(child.stderr.take()).await
+    }
+}
+
+/// The processes on the machine that each talk to one terminal. One more waits
+/// there for the next, so that one opens without a new connection.
+#[derive(Clone)]
+struct Helpers {
+    machine: Machine,
+    spare: Arc<Mutex<Option<Helper>>>,
+}
+
+struct Helper {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Helpers {
+    fn spare(&self) -> MutexGuard<'_, Option<Helper>> {
+        self.spare.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets one wait, unless one does.
+    fn prepare(&self) {
+        let mut spare = self.spare();
+        if !spare.as_mut().is_some_and(Helper::runs) {
+            *spare = Helper::spawn(&self.machine).ok();
         }
+    }
+
+    fn dismiss(&self) {
+        *self.spare() = None;
+    }
+
+    /// The ID of the terminal, and the stream it talks over.
+    async fn ask(
+        &self,
+        ask: &Ask,
+    ) -> Result<(String, impl AsyncRead + AsyncWrite + Unpin + Send + use<>), String> {
+        let mut spare = self.spare().take();
+        let mut helper = match spare.take_if(|spare| spare.runs()) {
+            Some(spare) => spare,
+            None => Helper::spawn(&self.machine)?,
+        };
+        let id = helper.ask(ask).await?;
+        self.prepare();
+        let Helper {
+            mut child,
+            input,
+            output,
+        } = helper;
+        // The runtime reaps it once the terminal closes the pipes.
+        tokio::spawn(async move { child.wait().await });
+        Ok((id, tokio::io::join(output, input)))
+    }
+}
+
+impl Helper {
+    fn spawn(machine: &Machine) -> Result<Self, String> {
+        let mut command = machine.command(&["terminal", "attach"])?;
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            input: child.stdin.take().expect("piped"),
+            output: BufReader::new(child.stdout.take().expect("piped")),
+            child,
+        })
+    }
+
+    fn runs(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    async fn ask(&mut self, ask: &Ask) -> Answer {
+        let mut line = serde_json::to_string(ask).map_err(|error| error.to_string())?;
+        line.push('\n');
+        // If it is gone, it says below why.
+        let _ = self.input.write_all(line.as_bytes()).await;
+        loop {
+            line.clear();
+            match self.output.read_line(&mut line).await {
+                Ok(0) | Err(_) => return Err(self.last_words().await),
+                Ok(_) => {}
+            }
+            // A login shell may print something first.
+            if let Ok(answer) = serde_json::from_str(&line) {
+                return answer;
+            }
+        }
+    }
+
+    async fn last_words(&mut self) -> String {
+        last_line(self.child.stderr.take()).await
+    }
+}
+
+/// Why a program ended, as it says itself.
+async fn last_line(errors: Option<ChildStderr>) -> String {
+    let mut printed = String::new();
+    if let Some(errors) = errors {
+        let _ = errors.take(4096).read_to_string(&mut printed).await;
+    }
+    match printed.trim().lines().last() {
+        Some(reason) => reason.trim_start_matches("Error: ").to_owned(),
+        None => "the connection ended".into(),
     }
 }
 
@@ -121,7 +255,7 @@ fn item(record: Record) -> Item {
         .find(|name| !name.is_empty());
     Item {
         id: record.id,
-        name: name.unwrap_or_else(|| "shell".into()),
+        name: name.unwrap_or_else(|| SHELL.into()),
         project: record.project,
         cwd: record.cwd,
         branch: String::new(),
@@ -132,5 +266,6 @@ fn item(record: Record) -> Item {
         finished_at_ms: None,
         watched: false,
         background: false,
+        stays: !record.command.is_empty(),
     }
 }

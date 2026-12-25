@@ -15,7 +15,7 @@ use tokio::time::timeout;
 
 use super::{Files, Record, Start};
 
-/// The size until someone shows it.
+/// The size until someone shows it, if whoever starts it knows none.
 const SIZE: (u16, u16) = (120, 32);
 /// How long to wait for the clients to hear that the program ended.
 const FAREWELL: Duration = Duration::from_secs(2);
@@ -47,7 +47,11 @@ pub async fn run(id: String, start: Start) -> Result<()> {
         let _ = tell.send(event);
     });
     let terminal = Arc::new(terminal);
-    terminal.resize(SIZE.0, SIZE.1);
+    let (columns, rows) = match start.size.as_deref() {
+        Some(&[columns, rows]) if columns > 0 && rows > 0 => (columns, rows),
+        _ => SIZE,
+    };
+    terminal.resize(columns, rows);
     files.write(&record)?;
 
     let mut clients = JoinSet::new();

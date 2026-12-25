@@ -180,9 +180,10 @@ A connection stays open for a minute after its last use. If your SSH config sets
 a `ControlPath` for the machine, that one is used instead.
 
 An SSH server usually lets 10 programs share a connection. Each agent and terminal
-you open is one. More work too, but they open slower, since each logs in by
-itself. To raise the limit, set `MaxSessions 100` in `/etc/ssh/sshd_config` on the
-machine and reload its SSH server.
+you open is one, and one more waits for the next terminal. Any beyond that work
+too, but they open slower, since each logs in by itself. To raise the limit, set
+`MaxSessions 100` in `/etc/ssh/sshd_config` on the machine and reload its SSH
+server.
 
 `smelt-mux watch` runs only while the app is connected. What stays are the
 sessions, one small process for each terminal, and one that records how busy the

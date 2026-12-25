@@ -9,10 +9,13 @@ use super::keys::Checkout;
 use super::space::{Direction, Key, Pane, Space};
 use super::{App, Msg};
 use crate::places;
-use crate::source::Kind;
+use crate::source::{Kind, New, Size};
 
 /// Starts the ID of one that has none yet.
 const STARTING: &str = "starting-";
+
+/// Starts something in its size, if that is known.
+pub type Launch = Box<dyn FnOnce(Option<Size>) + Send>;
 
 /// Where something that starts shows.
 #[derive(Clone, Debug)]
@@ -57,18 +60,30 @@ impl App {
         self.open(&key);
         self.refresh();
 
-        let tell = self.tell.clone();
-        tokio::spawn(async move {
-            let start = async {
-                let cwd = match checkout {
-                    Checkout::Selected => cwd,
-                    Checkout::Main => places::main_checkout_of(&there, &cwd).await?,
+        let (tell, events) = (self.tell.clone(), Box::new(self.events()));
+        let named = key.clone();
+        let launch = move |size| {
+            tokio::spawn(async move {
+                let start = async {
+                    let cwd = match checkout {
+                        Checkout::Selected => cwd,
+                        Checkout::Main => places::main_checkout_of(&there, &cwd).await?,
+                    };
+                    Ok((source.start(&cwd, size, events).await?, cwd))
                 };
-                Ok((source.start(&cwd).await?, cwd))
-            };
-            let result = start.await;
-            let _ = tell.send(Msg::Started(key, result));
-        });
+                let result = start.await;
+                let _ = tell.send(Msg::Started(key, result));
+            });
+        };
+        self.launches.insert(named, Box::new(launch));
+    }
+
+    /// Starts what has a place now, in its size if it is in view.
+    pub fn launch(&mut self, shown: &[(Key, Size)]) {
+        for (key, launch) in self.launches.drain() {
+            let size = shown.iter().find(|(shown, _)| *shown == key);
+            launch(size.map(|(_, size)| *size));
+        }
     }
 
     fn place_new(&mut self, key: &Key, cwd: &str, spot: Spot) {
@@ -120,7 +135,7 @@ impl App {
     }
 
     /// It has an ID and a directory now, or failed to start.
-    pub fn started(&mut self, key: &Key, result: Result<(String, String), String>) {
+    pub fn started(&mut self, key: &Key, result: Result<(New, String), String>) {
         self.starting.remove(key);
         let typed = self.typed.remove(key);
         let guessed = self.guessed.remove(key);
@@ -130,16 +145,20 @@ impl App {
                 self.message = Some(format!("{}: {error}", key.machine));
                 self.drop_pane(key);
             }
-            Ok((id, cwd)) => {
+            Ok((New { id, name, terminal }, cwd)) => {
                 let new = Key { id, ..key.clone() };
                 if !self.items.contains_key(&new) {
                     self.fresh.insert(new.clone());
                 }
                 if is_open {
                     self.rename(key, &new);
+                    if let Some(terminal) = terminal {
+                        self.views.insert(new.clone(), terminal);
+                    }
                     for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
                         if pane.key == new {
                             pane.cwd.clone_from(&cwd);
+                            pane.name.clone_from(&name);
                         }
                     }
                     if guessed {

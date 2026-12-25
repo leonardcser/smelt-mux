@@ -140,6 +140,7 @@ fn resize(app: &mut App, layout: &ResolvedLayout) -> bool {
         Some((key, (rect.width, rect.height)))
     });
     let shown: Vec<_> = shown.collect();
+    app.launch(&shown);
     let adapting = shown.iter().map(|(key, size)| app.views.resize(key, *size));
     adapting.fold(false, |some, one| some | one)
 }

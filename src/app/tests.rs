@@ -9,7 +9,7 @@ use super::keys::Command;
 use super::space::Direction;
 use super::state::Saved;
 use super::*;
-use crate::source::{Events, Later, State};
+use crate::source::{Events, Later, Size, State};
 
 const TERMINAL: usize = 0;
 const AGENT: usize = 1;
@@ -36,7 +36,7 @@ impl Source for Fake {
         Err("not in a test".into())
     }
 
-    fn start(&self, _: &str) -> Later<'_, Result<String, String>> {
+    fn start(&self, _: &str, _: Option<Size>, _: Events) -> Later<'_, Result<New, String>> {
         Box::pin(std::future::pending())
     }
 
@@ -75,6 +75,7 @@ fn items(ids: &[&str]) -> News {
         finished_at_ms: None,
         watched: false,
         background: false,
+        stays: false,
     };
     News::Items(ids.iter().map(item).collect())
 }
@@ -153,6 +154,14 @@ fn a_pane_closes_with_its_program_but_waits_for_a_lost_machine() {
     assert_eq!(show(&app), "b[b1] a[a9]");
 }
 
+fn new_one(id: &str) -> New {
+    New {
+        id: id.into(),
+        name: String::new(),
+        terminal: None,
+    }
+}
+
 /// The one that shows and has no ID yet.
 fn starting(app: &App) -> Key {
     app.starting.iter().next().unwrap().clone()
@@ -174,7 +183,7 @@ async fn what_starts_shows_at_once_and_gets_what_was_typed() {
     // Its source may be the first to tell of it.
     app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));
     app.open(&key(&app, TERMINAL, "b1"));
-    app.started(&new, Ok(("a2".into(), "/".into())));
+    app.started(&new, Ok((new_one("a2"), "/".into())));
     assert_eq!(show(&app), "a[a1+a2] b[b1]");
     assert_eq!(app.typed[&key(&app, TERMINAL, "a2")].len(), 2);
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
@@ -188,7 +197,7 @@ async fn a_directory_opens_as_the_project_it_turns_out_to_be_in() {
     app.open_place(0, "/b1");
     let new = starting(&app);
     assert_eq!(show(&app), format!("a[a1] b1[{}]", new.id));
-    app.started(&new, Ok(("b1".into(), "/b1".into())));
+    app.started(&new, Ok((new_one("b1"), "/b1".into())));
     assert_eq!(show(&app), "a[a1] b1[b1]");
     app.learn(0, TERMINAL, items(&["a1", "b1"]));
     assert_eq!(show(&app), "a[a1] b[b1]");
@@ -208,7 +217,7 @@ async fn the_finder_keeps_its_keys_whatever_starts() {
     let new = starting(&app);
     app.command(&Command::Find);
     press(&mut app, "s");
-    app.started(&new, Ok(("a2".into(), "/".into())));
+    app.started(&new, Ok((new_one("a2"), "/".into())));
     app.learn(0, TERMINAL, items(&["a1", "a2"]));
     app.input(&mut Surface::default(), Event::Key(KeyCode::Tab.into()));
     press(&mut app, "j");
@@ -358,4 +367,41 @@ fn a_checkout_has_one_terminal() {
     app.command(&Command::Agents);
     press(&mut app, "t");
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "a2")));
+}
+
+/// Shows a program that ends with `code`, until it did.
+async fn show_ending(app: &mut App, key: &Key, code: i32) {
+    let command = smelt_pty::Command {
+        program: "sh".into(),
+        args: vec!["-c".into(), format!("exit {code}")],
+        cwd: None,
+        env: Vec::new(),
+    };
+    let terminal = Terminal::spawn(command, |_| {});
+    terminal.resize(80, 24);
+    app.views.insert(key.clone(), terminal);
+    while app.views.ended().next().is_none() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    app.settle();
+}
+
+#[tokio::test]
+async fn a_pane_closes_before_its_source_tells_that_the_program_ended() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2"]));
+    app.learn(0, TERMINAL, items(&["b1", "b2"]));
+    let agents = ["a1", "a2"].map(|id| key(&app, AGENT, id));
+    agents.iter().for_each(|key| app.open(key));
+
+    let shell = key(&app, TERMINAL, "b2");
+    show_ending(&mut app, &shell, 1).await;
+    app.learn(0, TERMINAL, items(&["b1", "b2"]));
+    assert_eq!(show(&app), "b[b1] a[a1 a2]");
+
+    show_ending(&mut app, &agents[0], 0).await;
+    assert_eq!(show(&app), "b[b1] a[a2]");
+    // Something went wrong, so its user can read what.
+    show_ending(&mut app, &agents[1], 1).await;
+    assert_eq!(show(&app), "b[b1] a[a2]");
 }

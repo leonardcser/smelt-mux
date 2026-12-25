@@ -41,8 +41,8 @@ pub enum Fate {
     Runs,
     /// The connection to it ended, and it is time to try again.
     Lost,
-    /// It ended by itself, and why if it said so.
-    Ended(Option<String>),
+    /// It ended by itself.
+    Ended(Exit),
 }
 
 impl View {
@@ -75,8 +75,7 @@ impl View {
             None => Fate::Runs,
             Some(Exit::Lost) if self.opened.elapsed() < RETRY => Fate::Runs,
             Some(Exit::Lost) => Fate::Lost,
-            Some(Exit::Failed(error)) => Fate::Ended(Some(error)),
-            Some(_) => Fate::Ended(None),
+            Some(exit) => Fate::Ended(exit),
         }
     }
 }
@@ -84,6 +83,14 @@ impl View {
 impl Views {
     pub fn get(&self, key: &Key) -> Option<&View> {
         self.views.iter().find(|view| view.key == *key)
+    }
+
+    /// The ones whose program ended, and how.
+    pub fn ended(&self) -> impl Iterator<Item = (&Key, Exit)> {
+        self.views.iter().filter_map(|view| match view.fate() {
+            Fate::Ended(exit) => Some((&view.key, exit)),
+            _ => None,
+        })
     }
 
     /// Marks one as the one used last. False when there is none.

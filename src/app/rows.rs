@@ -186,6 +186,7 @@ mod tests {
                 finished_at_ms: None,
                 watched: false,
                 background: false,
+                stays: false,
             };
             (key, item)
         };

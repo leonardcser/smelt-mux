@@ -9,7 +9,7 @@ use smelt_control::public_status::{PublicReason, PublicState, PublicStatus};
 use smelt_pty::{Command, Terminal};
 use tokio::time::{Instant, sleep, timeout_at};
 
-use super::{Events, Item, Kind, Later, News, Source, State};
+use super::{Events, Item, Kind, Later, New, News, Size, Source, State};
 use crate::machine::Machine;
 
 /// How long to wait before asking a machine again that did not answer.
@@ -69,11 +69,19 @@ impl Source for Smelt {
         Ok(Terminal::spawn(command, events))
     }
 
-    fn start(&self, cwd: &str) -> Later<'_, Result<String, String>> {
-        Box::pin(self.run(Start {
+    fn start(&self, cwd: &str, _: Option<Size>, _: Events) -> Later<'_, Result<New, String>> {
+        let start = Start {
             cwd: Some(PathBuf::from(cwd)),
             ..Start::default()
-        }))
+        };
+        Box::pin(async move {
+            let id = self.run(start).await?;
+            Ok(New {
+                id,
+                name: String::new(),
+                terminal: None,
+            })
+        })
     }
 
     fn revive(&self, id: &str, _cwd: &str) -> Later<'_, Result<String, String>> {
@@ -162,6 +170,7 @@ fn item(status: &PublicStatus) -> Item {
         },
         watched: report.focused,
         background: report.running_procs > 0,
+        stays: false,
     }
 }
 
@@ -184,6 +193,7 @@ mod tests {
             finished_at_ms: None,
             watched: false,
             background: false,
+            stays: false,
         };
         let start = Instant::now();
         let mut running = Running::default();

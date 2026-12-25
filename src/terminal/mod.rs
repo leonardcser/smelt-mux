@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use smelt_pty::Terminal;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
@@ -61,11 +62,28 @@ pub struct Start {
     /// Name to list it by.
     #[arg(long)]
     pub name: Option<String>,
+    /// Its columns and rows until someone shows it.
+    #[arg(long, num_args = 2, value_names = ["COLUMNS", "ROWS"], hide = true)]
+    pub size: Option<Vec<u16>>,
     /// Program to run instead of a shell. A single argument is a command line
     /// for the shell.
     #[arg(last = true, value_name = "COMMAND")]
     pub command: Vec<String>,
 }
+
+/// What a program wants that shows a terminal. It asks in one line of JSON, gets
+/// an [`Answer`] in another, and then the terminal talks.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    /// A new shell in this directory, with this many columns and rows.
+    Start(PathBuf, Option<(u16, u16)>),
+    /// The one with this ID.
+    Attach(String),
+}
+
+/// The ID of the terminal, or why there is none.
+pub type Answer = Result<String, String>;
 
 /// The files of one terminal.
 struct Files {
@@ -156,6 +174,10 @@ pub async fn start(start: Start) -> Result<String> {
     if let Some(name) = &start.name {
         command.arg(format!("--name={name}"));
     }
+    if let Some(size) = &start.size {
+        command.arg("--size");
+        command.args(size.iter().map(u16::to_string));
+    }
     command.arg("--").args(&start.command);
     command
         .current_dir(directory)
@@ -232,11 +254,43 @@ async fn open(id: &str) -> Result<UnixStream> {
     Ok(UnixStream::connect(files.socket).await?)
 }
 
-/// Passes on what an attached terminal says over standard input and output.
-pub async fn connect(id: &str) -> Result<()> {
-    let mut stream = open(id).await?;
-    let mut stdio = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
-    tokio::io::copy_bidirectional(&mut stdio, &mut stream).await?;
+/// Does what the first line of standard input [asks](Ask) for, and then passes
+/// on what the terminal says. Until that line comes it only waits.
+pub async fn attach() -> Result<()> {
+    let mut input = BufReader::new(tokio::io::stdin());
+    let mut line = String::new();
+    if input.read_line(&mut line).await? == 0 {
+        return Ok(());
+    }
+    let ask = serde_json::from_str(&line)?;
+    let opened = async {
+        let id = match ask {
+            Ask::Attach(id) => id,
+            Ask::Start(cwd, size) => {
+                let new = Start {
+                    cwd: Some(cwd),
+                    size: size.map(|(columns, rows)| vec![columns, rows]),
+                    ..Start::default()
+                };
+                start(new).await?
+            }
+        };
+        let stream = open(&id).await?;
+        anyhow::Ok((id, stream))
+    };
+    let (answer, stream) = match opened.await {
+        Ok((id, stream)) => (Answer::Ok(id), Some(stream)),
+        Err(error) => (Answer::Err(format!("{error:#}")), None),
+    };
+    let mut output = tokio::io::stdout();
+    let mut answer = serde_json::to_vec(&answer)?;
+    answer.push(b'\n');
+    output.write_all(&answer).await?;
+    output.flush().await?;
+    if let Some(mut stream) = stream {
+        let mut stdio = tokio::io::join(input, output);
+        tokio::io::copy_bidirectional(&mut stdio, &mut stream).await?;
+    }
     Ok(())
 }
 

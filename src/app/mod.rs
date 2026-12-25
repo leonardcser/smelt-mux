@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use crossterm::event::Event;
 use smelt_control::{Program, UsageGroup, UsageQuery};
-use smelt_pty::Terminal;
+use smelt_pty::{Exit, Terminal};
 use smelt_style::style::Color;
 use smelt_term::layout::{Axis, SplitResizeMode, SplitSize};
 use smelt_term::{HitRegistry, ResolvedLayout, Split, SplitOptions};
@@ -39,7 +39,7 @@ use crate::history::{KEPT_MS, Sample};
 use crate::load::Load;
 use crate::machine::Machine;
 use crate::places;
-use crate::source::{Item, Kind, News, Source, sources};
+use crate::source::{Item, Kind, New, News, Source, sources};
 
 use changes::Change;
 use finder::{Candidate, Finder, Place};
@@ -47,7 +47,7 @@ use keys::{Checkout, Job, Keymap, Stroke};
 use question::Question;
 use rows::{Row, Section, Tab};
 use space::{Key, Pane, Space};
-use start::Spot;
+use start::{Launch, Spot};
 use state::{Marked, Saved};
 use usage::{Measure, Period, Span, Usage};
 use views::{Fate, Views};
@@ -61,6 +61,9 @@ const REST: Duration = Duration::from_millis(80);
 const NEAR: usize = 4;
 /// How often to look whether a program shows something.
 const LOOK: Duration = Duration::from_millis(8);
+/// How long an agent that ended here may still be reported. One that still is
+/// then runs on without the app.
+const LEAVE: Duration = Duration::from_secs(3);
 
 /// The colors of the names of other machines, in the order of the config.
 const COLORS: [Color; 6] = [
@@ -83,7 +86,7 @@ pub enum Msg {
     },
     View(smelt_pty::Event),
     /// Its ID and its directory.
-    Started(Key, Result<(String, String), String>),
+    Started(Key, Result<(New, String), String>),
     Revived(Key, Result<String, String>),
     /// Whether it had to stop now.
     Stopped(Key, bool, Result<(), String>),
@@ -224,6 +227,8 @@ pub struct App {
     fresh: HashSet<Key>,
     /// They show already, and have no ID yet.
     starting: HashSet<Key>,
+    /// They start once it is known in which size they show.
+    launches: HashMap<Key, Launch>,
     /// How many started so far.
     started_count: usize,
     /// In the project that seemed right, until their source tells which it is.
@@ -234,6 +239,8 @@ pub struct App {
     awaited: Option<(usize, String)>,
     reviving: HashSet<Key>,
     stopping: HashSet<Key>,
+    /// Agents that ended here, which their source has yet to tell.
+    leaving: HashMap<Key, Instant>,
     /// Why some cannot show.
     pub failed: HashMap<Key, String>,
     /// To undo, the last one at the end.
@@ -321,12 +328,14 @@ impl App {
             hold: input::Hold::default(),
             fresh: HashSet::new(),
             starting: HashSet::new(),
+            launches: HashMap::new(),
             started_count: 0,
             guessed: HashSet::new(),
             typed: HashMap::new(),
             awaited: None,
             reviving: HashSet::new(),
             stopping: HashSet::new(),
+            leaving: HashMap::new(),
             failed: HashMap::new(),
             done: Vec::new(),
             undone: Vec::new(),
@@ -512,6 +521,7 @@ impl App {
         for key in gone {
             self.items.remove(&key);
             self.stopping.remove(&key);
+            self.leaving.remove(&key);
             // One that went while nobody watched can come back.
             if was == Link::Up {
                 self.drop_pane(&key);
@@ -644,6 +654,41 @@ impl App {
         if self.saved.spaces.is_empty() && self.screen == Screen::Front {
             self.show_list(Tab::Agents);
         }
+    }
+
+    /// Closes the panes of what ended by itself, before its source tells.
+    fn drop_ended(&mut self) {
+        self.leaving.retain(|_, since| since.elapsed() < LEAVE);
+        let ended = self.views.ended();
+        let done = ended.filter(|(key, exit)| self.is_done(key, exit));
+        let done: Vec<_> = done.map(|(key, _)| key.clone()).collect();
+        for key in &done {
+            match self.kind(key) {
+                Some(Kind::Terminal) => {
+                    self.stopping.insert(key.clone());
+                }
+                _ => {
+                    self.leaving.insert(key.clone(), Instant::now());
+                }
+            }
+            self.drop_pane(key);
+        }
+        if !done.is_empty() {
+            self.refresh();
+        }
+    }
+
+    /// Whether there is nothing left to see of a program that ended.
+    fn is_done(&self, key: &Key, exit: &Exit) -> bool {
+        match (self.kind(key), exit) {
+            (_, Exit::Failed(_)) => false,
+            (Some(Kind::Terminal), _) => !self.stays(key),
+            (_, exit) => *exit == Exit::Code(0) || self.stopping.contains(key),
+        }
+    }
+
+    fn stays(&self, key: &Key) -> bool {
+        self.items.get(key).is_some_and(|item| item.stays)
     }
 
     /// The rows of the list, with the sections that are open.
@@ -1111,6 +1156,7 @@ impl App {
     /// Runs the programs for what is in view. Returns when to look again, if
     /// nothing happens before.
     pub fn settle(&mut self) -> Option<Duration> {
+        self.drop_ended();
         let (visible, focus) = self.in_view();
         let mut wait = None;
         let rest = REST.max(self.hold.pause());
@@ -1182,7 +1228,8 @@ impl App {
         let shows = |key: &Key| {
             let runs = self.items.get(key).is_some_and(|item| !item.has_ended());
             let feed = self.feed(key).filter(|feed| feed.link == Link::Up);
-            runs && feed.is_some() && !self.failed.contains_key(key) && !self.stopping.contains(key)
+            let ends = self.stopping.contains(key) || self.leaving.contains_key(key);
+            runs && feed.is_some() && !self.failed.contains_key(key) && !ends
         };
         keys.into_iter().filter(shows).collect()
     }
@@ -1204,7 +1251,8 @@ impl App {
     fn show(&mut self, key: &Key) {
         let shown = self.views.touch(key);
         let lost = self.views.get(key).map(|view| view.fate()) == Some(Fate::Lost);
-        if shown && !lost || self.failed.contains_key(key) {
+        let is_over = self.failed.contains_key(key) || self.leaving.contains_key(key);
+        if shown && !lost || is_over {
             return;
         }
         let Some(feed) = self.feed(key).filter(|feed| feed.link == Link::Up) else {
@@ -1232,7 +1280,8 @@ impl App {
         if ended {
             self.views.remove(key);
         }
-        self.failed.remove(key).is_some() || ended
+        let left = self.leaving.remove(key).is_some();
+        self.failed.remove(key).is_some() || ended || left
     }
 
     /// Why a pane cannot show anything for now.
@@ -1240,9 +1289,16 @@ impl App {
         if let Some(error) = self.failed.get(key) {
             return Some(format!("{error} - enter tries again"));
         }
-        if let Some(Fate::Ended(error)) = self.views.get(key).map(|view| view.fate()) {
-            let error = error.unwrap_or_else(|| "closed".into());
-            return Some(format!("{error} - enter opens it again"));
+        if let Some(Fate::Ended(exit)) = self.views.get(key).map(|view| view.fate()) {
+            let reason = match exit {
+                Exit::Failed(error) => error,
+                // Its last screen says it all.
+                _ if self.stays(key) => return None,
+                Exit::Code(code) => format!("ended with code {code}"),
+                Exit::Signal(signal) => format!("ended by signal {signal}"),
+                Exit::Lost => "lost".into(),
+            };
+            return Some(format!("{reason} - enter opens it again"));
         }
         match self.feed(key).map(|feed| &feed.link) {
             None => Some(format!("{} is not in the config", key.machine)),

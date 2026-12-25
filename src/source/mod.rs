@@ -20,6 +20,18 @@ pub use self::terminals::Terminals;
 pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type Events = Box<dyn Fn(Event) + Send + Sync>;
 
+/// Columns and rows.
+pub type Size = (u16, u16);
+
+/// Something that just started.
+pub struct New {
+    pub id: String,
+    /// What to call it until the source tells, if that is known.
+    pub name: String,
+    /// Shows it, if starting it already led there.
+    pub terminal: Option<Terminal>,
+}
+
 pub trait Source: Send + Sync {
     /// Names it in what the app saves.
     fn name(&self) -> &'static str;
@@ -33,8 +45,14 @@ pub trait Source: Send + Sync {
     /// happens in it.
     fn show(&self, id: &str, events: Events) -> Result<Terminal, String>;
 
-    /// Starts one in a directory of the machine and returns its ID.
-    fn start(&self, cwd: &str) -> Later<'_, Result<String, String>>;
+    /// Starts one in a directory of the machine. It will show in `size`, if that
+    /// is known.
+    fn start(
+        &self,
+        cwd: &str,
+        size: Option<Size>,
+        events: Events,
+    ) -> Later<'_, Result<New, String>>;
 
     /// Brings back one that no longer runs, and returns the ID it has now.
     fn revive(&self, id: &str, cwd: &str) -> Later<'_, Result<String, String>>;
@@ -47,7 +65,7 @@ pub trait Source: Send + Sync {
 pub fn sources(machine: &Machine) -> Vec<Box<dyn Source>> {
     vec![
         Box::new(Smelt(machine.clone())),
-        Box::new(Terminals(machine.clone())),
+        Box::new(Terminals::new(machine.clone())),
     ]
 }
 
@@ -90,6 +108,8 @@ pub struct Item {
     pub watched: bool,
     /// Processes that it started still run.
     pub background: bool,
+    /// It stays once its program ends, with its last screen.
+    pub stays: bool,
 }
 
 impl Item {

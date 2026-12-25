@@ -65,9 +65,10 @@ enum Terminal {
     Text { id: String },
     /// End one
     Stop { id: String },
-    /// Talk to one over standard input and output, for a program that shows it
+    /// Start or find one as the first line of standard input asks, and talk to
+    /// it from then on, for a program that shows it
     #[command(hide = true)]
-    Connect { id: String },
+    Attach,
     #[command(hide = true)]
     Run {
         id: String,
@@ -116,7 +117,7 @@ async fn run(cli: Cli) -> Result<()> {
             Terminal::List => println!("{}", serde_json::to_string_pretty(&terminal::list()?)?),
             Terminal::Text { id } => println!("{}", terminal::text(&id).await?),
             Terminal::Stop { id } => terminal::stop(&id).await?,
-            Terminal::Connect { id } => terminal::connect(&id).await?,
+            Terminal::Attach => terminal::attach().await?,
             Terminal::Run { id, start } => terminal::run(id, start).await?,
         },
     }

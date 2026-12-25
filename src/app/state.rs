@@ -254,6 +254,7 @@ mod tests {
             finished_at_ms,
             watched: false,
             background: false,
+            stays: false,
         };
         let old = item(Doing::Idle, 90, Some(90));
         assert!(!saved.status(&key, &old).unread);
