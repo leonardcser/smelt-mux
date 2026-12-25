@@ -830,8 +830,19 @@ impl App {
         }
     }
 
-    /// The slug is on the left, or on the right of an agent in a worktree, whose
-    /// name is on the left then.
+    /// Whether another agent next to this one works in the same worktree.
+    fn shares_worktree(&self, key: &Key, item: &Item) -> bool {
+        let section = |key, item| Section::of(self.saved.status(key, item));
+        self.agents().any(|(other, its)| {
+            other != key
+                && other.machine == key.machine
+                && (&its.project, &its.worktree) == (&item.project, &item.worktree)
+                && section(other, its) == section(key, item)
+        })
+    }
+
+    /// An agent goes by its worktree, or by its slug if it has none. Agents that
+    /// share a worktree have both.
     fn agent_row(
         &self,
         slice: &mut GridSlice<'_>,
@@ -867,12 +878,14 @@ impl App {
             true => text,
             false => fg(WORKTREE),
         };
-        // If not both fit, each gets at least half.
-        let room = room.saturating_sub(1);
-        let left = (room / 2).max(room.saturating_sub(display_width(&item.name)));
-        let col = slice.put_str(col, row, &shorten(&item.label(), left), style) + 1;
+        if !self.shares_worktree(key, item) {
+            slice.put_str(col, row, &shorten(&item.label(), room), style);
+            return;
+        }
+        let worktree = shorten(&item.label(), room / 2);
+        let col = slice.put_str(col, row, &worktree, style) + 1;
         let name = shorten(&item.name, end.saturating_sub(col));
-        slice.put_str(end - display_width(&name), row, &name, text);
+        slice.put_str(col, row, &name, text);
     }
 
     /// What the finder found, with the matched characters marked. A long text
