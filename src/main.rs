@@ -2,6 +2,8 @@
 
 mod app;
 mod config;
+mod history;
+mod load;
 mod machine;
 mod open;
 mod places;
@@ -35,6 +37,9 @@ enum Command {
     Terminal(Terminal),
     /// Print how busy this machine is and its terminals, as JSON lines
     Watch,
+    /// Record how busy this machine is, for the usage page
+    #[command(hide = true)]
+    Record,
     /// Print the directories that the finder offers, on all machines
     Places {
         /// Only the ones under this directory, on this machine
@@ -90,6 +95,7 @@ async fn run(cli: Cli) -> Result<()> {
         None => app::run(None).await?,
         Some(Command::Open { place }) => open::open(&place).await?,
         Some(Command::Watch) => report::watch().await?,
+        Some(Command::Record) => history::record().await?,
         Some(Command::Places { root, .. }) if root.is_empty() => {
             places::print_all(&config::Config::load()?).await?;
         }

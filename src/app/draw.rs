@@ -1,6 +1,7 @@
 //! What the app looks like.
 
 mod charts;
+mod strips;
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -966,18 +967,22 @@ fn measures(station: &Station, width: u16, disk_from: u8) -> Vec<(String, Style)
     let gpu = load.gpu.map(|gpu| ("gpu", gpu));
     let used = [("cpu", load.cpu), ("mem", load.memory), ("disk", load.disk)];
     for (name, used) in used.into_iter().chain(gpu) {
-        let style = match used {
-            95.. => fg(Color::Red).bold(),
-            80.. => fg(Color::Yellow),
-            _ => fg(QUIET),
-        };
         if name == "disk" && used < disk_from {
             continue;
         }
         parts.push((format!(" {name}"), fg(DIM)));
-        parts.push((format!(" {used:>3}% "), style));
+        parts.push((format!(" {used:>3}% "), level(used)));
     }
     parts
+}
+
+/// How to show that `used` percent of something are.
+fn level(used: u8) -> Style {
+    match used {
+        95.. => fg(Color::Red).bold(),
+        80.. => fg(Color::Yellow),
+        _ => fg(QUIET),
+    }
 }
 
 fn put_all(

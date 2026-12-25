@@ -125,8 +125,10 @@ such as `rg` and `fd` read that file too.
 ## Usage
 
 `C-a U` adds up the tokens and the cost of every session on every machine, by
-day, model, project and machine. It also shows how busy each machine is. The
-bottom line shows that too, for the machine of what you look at.
+day, model, project and machine. Below, it shows how busy each machine is and was
+in the last 7 days, or in the last 24 hours if you choose today. Where nothing
+shows, the machine was off or asleep. Point at a time to see its numbers. The
+bottom line shows how busy the machine of what you look at is now.
 
 ## For agents
 
@@ -154,7 +156,9 @@ flowchart LR
     sessions[smelt sessions]
     watch[smelt-mux watch]
     terminals[terminals]
+    record[smelt-mux record]
     watch -.-> terminals
+    watch -. starts .-> record
   end
   preview -- "ssh: what changes in the session" --> sessions
   app -- "ssh: which sessions run, usage" --> sessions
@@ -167,8 +171,10 @@ one for the rest, so a terminal that prints a lot does not slow down the agents.
 A connection stays open for a minute after its last use. If your SSH config sets
 a `ControlPath` for the machine, that one is used instead.
 
-There is no daemon. `smelt-mux watch` runs only while the app is connected. What
-stays are the sessions, and one small process for each terminal.
+`smelt-mux watch` runs only while the app is connected. What stays are the
+sessions, one small process for each terminal, and one that records how busy the
+machine is, every 5 minutes. It keeps 7 days in `~/.local/state/smelt-mux/load`
+and starts again the first time the app connects after a restart of the machine.
 
 It is built from the libraries of smelt: `smelt-control` finds, starts and
 watches sessions anywhere, `smelt-pty` runs, serves and shows terminals, and

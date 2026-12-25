@@ -99,6 +99,7 @@ impl Terminals {
                     let terminals = report.terminals.into_iter();
                     tell(News::Items(terminals.map(item).collect()));
                 }
+                Ok(Line::Past(samples)) => tell(News::Past(samples)),
                 Ok(Line::Open(place)) => tell(News::Open(place)),
                 Err(_) => {}
             }

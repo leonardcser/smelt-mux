@@ -1,0 +1,207 @@
+//! How busy this machine was. One small process records it, also while no app is
+//! connected, in one file for each day. A machine that is off or asleep records
+//! nothing.
+
+use std::fs::{self, File, TryLockError};
+use std::io::{ErrorKind, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use tokio::time::sleep;
+
+use crate::load::{Load, Meter};
+use crate::terminal::{private, state_dir};
+
+/// The time between two samples.
+pub const STEP_MS: u64 = 5 * 60 * 1000;
+pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long the samples stay.
+pub const KEPT_MS: u64 = 7 * DAY_MS;
+
+/// How busy the machine was in the `STEP_MS` before `at_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sample {
+    pub at_ms: u64,
+    #[serde(flatten)]
+    pub load: Load,
+}
+
+fn directory() -> Result<PathBuf> {
+    private(state_dir()?.join("load"))
+}
+
+fn now_ms() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64)
+}
+
+/// Starts to record in a process of its own, unless one already does.
+pub fn keep_recording() -> Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .arg("record")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    smelt_control::detach(&mut command);
+    // The runtime reaps it if it ends first.
+    tokio::process::Command::from(command).spawn()?;
+    Ok(())
+}
+
+/// Records for ever, unless another process does already.
+pub async fn record() -> Result<()> {
+    let directory = directory()?;
+    let lock = File::create(directory.join("lock"))?;
+    match lock.try_lock() {
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        lock => lock?,
+    }
+    let program = std::env::current_exe()?;
+    let installed = fs::metadata(&program)?.modified()?;
+    let mut meter = Meter::new()?;
+    loop {
+        // A sleep may end a little early or late, so this is the nearest step.
+        let step = (now_ms()? + STEP_MS / 2) / STEP_MS + 1;
+        let left = (step * STEP_MS).saturating_sub(now_ms()?);
+        sleep(Duration::from_millis(left)).await;
+        let at_ms = (now_ms()? + STEP_MS / 2) / STEP_MS * STEP_MS;
+        let load = meter.read();
+        write(&directory, &Sample { at_ms, load })?;
+        if fs::metadata(&program)?.modified()? != installed {
+            // Goes on as the version that was installed since.
+            return Err(Command::new(&program).arg("record").exec().into());
+        }
+    }
+}
+
+/// Adds a sample, and removes the days that are too old.
+fn write(directory: &Path, sample: &Sample) -> Result<()> {
+    let day = sample.at_ms / DAY_MS;
+    let mut line = serde_json::to_vec(sample)?;
+    line.push(b'\n');
+    let file = directory.join(format!("{day}.jsonl"));
+    let mut file = File::options().append(true).create(true).open(file)?;
+    file.write_all(&line)?;
+    for (old, path) in days(directory)? {
+        if old + KEPT_MS / DAY_MS < day {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// The files with samples, by day, oldest first.
+fn days(directory: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    let mut days = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        let day = path
+            .file_stem()
+            .and_then(|name| name.to_str()?.parse().ok());
+        days.extend(day.map(|day| (day, path)));
+    }
+    days.sort();
+    Ok(days)
+}
+
+/// The samples after `last_ms`, oldest first.
+pub fn since(last_ms: u64) -> Result<Vec<Sample>> {
+    read(&directory()?, last_ms)
+}
+
+fn read(directory: &Path, last_ms: u64) -> Result<Vec<Sample>> {
+    let mut samples = Vec::new();
+    for (day, path) in days(directory)? {
+        if day < last_ms / DAY_MS {
+            continue;
+        }
+        let lines = match fs::read_to_string(path) {
+            // It just became too old.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            lines => lines?,
+        };
+        // A machine that lost its power may leave half a line.
+        let known = lines
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok());
+        samples.extend(known.filter(|sample: &Sample| sample.at_ms > last_ms));
+    }
+    Ok(samples)
+}
+
+/// The mean of each of `count` parts of the time from `start_ms` to `end_ms`.
+/// Nothing for one that was not recorded for at least half of it.
+pub fn means(samples: &[Sample], (start_ms, end_ms): (u64, u64), count: u64) -> Vec<Option<Load>> {
+    let part = |at: u64| start_ms + (end_ms - start_ms) * at / count;
+    let mean = |at| {
+        let (start, end) = (part(at), part(at + 1));
+        let from = samples.partition_point(|sample| sample.at_ms <= start);
+        let to = samples.partition_point(|sample| sample.at_ms <= end);
+        let within = samples.get(from..to)?;
+        let recorded = within.len() as u64 * STEP_MS;
+        if within.is_empty() || recorded * 2 < end - start {
+            return None;
+        }
+        let of = |part: fn(&Load) -> Option<u8>| {
+            let values = within.iter().filter_map(|sample| part(&sample.load));
+            let (sum, count) = values.fold((0, 0), |(sum, count), value| {
+                (sum + u32::from(value), count + 1)
+            });
+            Some((sum + count / 2).checked_div(count)? as u8)
+        };
+        Some(Load {
+            cpu: of(|load| Some(load.cpu))?,
+            memory: of(|load| Some(load.memory))?,
+            disk: of(|load| Some(load.disk))?,
+            gpu: of(|load| load.gpu),
+        })
+    };
+    (0..count).map(mean).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(step: u64, cpu: u8) -> Sample {
+        let load = Load {
+            cpu,
+            ..Load::default()
+        };
+        Sample {
+            at_ms: step * STEP_MS,
+            load,
+        }
+    }
+
+    #[test]
+    fn a_week_of_samples_stays() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let day = DAY_MS / STEP_MS;
+        for at in [1, day, 8 * day, 8 * day + 1] {
+            write(directory, &sample(at, 7)).unwrap();
+        }
+        let file = directory.join("8.jsonl");
+        let mut file = File::options().append(true).open(file).unwrap();
+        file.write_all(b"{\"at_ms\":").unwrap();
+
+        let known = read(directory, 0).unwrap();
+        let samples = [day, 8 * day, 8 * day + 1].map(|at| sample(at, 7));
+        assert_eq!(known, samples);
+        assert_eq!(read(directory, known[1].at_ms).unwrap(), samples[2..]);
+    }
+
+    #[test]
+    fn a_part_that_was_hardly_recorded_has_no_mean() {
+        let samples = [(1, 10), (2, 21), (5, 90), (9, 40), (10, 50), (12, 60)];
+        let samples = samples.map(|(step, cpu)| sample(step, cpu));
+        let means = means(&samples, (0, 12 * STEP_MS), 3);
+        let cpu: Vec<_> = means.iter().map(|load| load.map(|load| load.cpu)).collect();
+        assert_eq!(cpu, [Some(16), None, Some(50)]);
+    }
+}

@@ -2,15 +2,15 @@
 //! terminals it runs.
 
 use std::io::Write;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sysinfo::{DiskRefreshKind, Disks, System};
 use tokio::io::AsyncReadExt;
 use tokio::time::sleep;
 
+use crate::history::{self, Sample};
+use crate::load::{Load, Meter};
 use crate::open::Listener;
 use crate::terminal::{self, Record};
 
@@ -18,12 +18,16 @@ use crate::terminal::{self, Record};
 const TICK: Duration = Duration::from_millis(250);
 /// How often to measure the load.
 const MEASURE: Duration = Duration::from_secs(2);
+/// How often to look for new samples of the past.
+const PAST: Duration = Duration::from_secs(30);
 
 /// One line of what `smelt-mux watch` prints.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Line {
     Report(Report),
+    /// How busy it was: at first all it knows, and then what is new.
+    Past(Vec<Sample>),
     /// Someone on the machine wants to see a directory.
     Open(String),
 }
@@ -37,19 +41,8 @@ pub struct Report {
     pub terminals: Vec<Record>,
 }
 
-/// The used part of each, in percent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Load {
-    pub cpu: u8,
-    pub memory: u8,
-    /// Of the disk with the user's home directory.
-    pub disk: u8,
-    /// The busiest one, on a machine with NVIDIA's tools.
-    #[serde(default)]
-    pub gpu: Option<u8>,
-}
-
-/// Prints a report now and after each change, until standard input ends.
+/// Prints a report now and after each change, until standard input ends. The
+/// load is recorded from then on.
 pub async fn watch() -> Result<()> {
     let mut meter = Meter::new()?;
     let mut measured = Instant::now();
@@ -66,6 +59,18 @@ pub async fn watch() -> Result<()> {
     let opened = async {
         loop {
             print(&Line::Open(listener.next().await?))?;
+        }
+    };
+    history::keep_recording()?;
+    let past = async {
+        let mut last_ms = 0;
+        loop {
+            let samples = history::since(last_ms)?;
+            if let Some(sample) = samples.last() {
+                last_ms = sample.at_ms;
+                print(&Line::Past(samples))?;
+            }
+            sleep(PAST).await;
         }
     };
     let mut told = None;
@@ -90,6 +95,7 @@ pub async fn watch() -> Result<()> {
     tokio::select! {
         result = changes => result,
         result = opened => result,
+        result = past => result,
         () = gone => Ok(()),
     }
 }
@@ -100,68 +106,4 @@ fn print(line: &Line) -> Result<()> {
     let mut output = std::io::stdout().lock();
     output.write_all(&line)?;
     Ok(output.flush()?)
-}
-
-struct Meter {
-    system: System,
-    disks: Disks,
-    /// Whether the last look found one. Looking runs a program.
-    gpu: bool,
-}
-
-impl Meter {
-    fn new() -> Result<Self> {
-        let mut system = System::new()?;
-        system.refresh_cpu_usage();
-        Ok(Self {
-            system,
-            disks: Disks::new()?,
-            gpu: true,
-        })
-    }
-
-    /// The load since the last call. The first one knows no processor use yet.
-    fn read(&mut self) -> Load {
-        self.system.refresh_cpu_usage();
-        self.system.refresh_memory();
-        let storage = DiskRefreshKind::nothing().with_storage();
-        self.disks.refresh_specifics(true, storage);
-        let home = std::env::home_dir().unwrap_or_default();
-        let disk = self
-            .disks
-            .iter()
-            .filter(|disk| home.starts_with(disk.mount_point()))
-            .max_by_key(|disk| depth(disk.mount_point()));
-        let used = |total: u64, free: u64| {
-            let used = total.saturating_sub(free) * 100;
-            used.checked_div(total).unwrap_or(0) as u8
-        };
-        let gpu = self.gpu.then(gpu).flatten();
-        self.gpu = gpu.is_some();
-        Load {
-            gpu,
-            cpu: self.system.global_cpu_usage().round() as u8,
-            memory: used(self.system.total_memory(), self.system.available_memory()),
-            disk: disk.map_or(0, |disk| used(disk.total_space(), disk.available_space())),
-        }
-    }
-}
-
-fn gpu() -> Option<u8> {
-    let output = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()?;
-    let printed = String::from_utf8(output.stdout).ok()?;
-    printed
-        .lines()
-        .filter_map(|used| used.trim().parse().ok())
-        .max()
-}
-
-fn depth(path: &Path) -> usize {
-    path.components().count()
 }

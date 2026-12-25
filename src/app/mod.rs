@@ -35,9 +35,10 @@ use smelt_term::{HitRegistry, ResolvedLayout, Split, SplitOptions};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::config::{Config, Find};
+use crate::history::{KEPT_MS, Sample};
+use crate::load::Load;
 use crate::machine::Machine;
 use crate::places;
-use crate::report::Load;
 use crate::source::{Item, Kind, News, Source, sources};
 
 use changes::Change;
@@ -98,6 +99,8 @@ pub struct Station {
     /// Of its name. This machine goes without one.
     pub color: Option<Color>,
     pub load: Option<Load>,
+    /// Oldest first.
+    pub past: Vec<Sample>,
     pub feeds: Vec<Feed>,
     home: String,
     places: Vec<String>,
@@ -161,6 +164,8 @@ pub enum Hit {
     Period(Period),
     /// A bar of the usage page.
     Day(u64),
+    /// A part of the time that the load is known for, by its start.
+    Time(u64),
 }
 
 pub struct App {
@@ -205,8 +210,8 @@ pub struct App {
     /// Where things were in the last frame.
     pub layout: ResolvedLayout,
     pub hits: HitRegistry<Hit>,
-    /// The day of the usage page under the pointer.
-    pub hovered: Option<u64>,
+    /// What of the usage page is under the pointer.
+    pub hovered: Option<Hit>,
     pointer: input::Pointer,
     hold: input::Hold,
 
@@ -252,6 +257,7 @@ impl App {
         let stations = stations.zip(colors).map(|(machine, color)| Station {
             color,
             load: None,
+            past: Vec::new(),
             feeds: sources(&machine)
                 .into_iter()
                 .map(|source| Feed {
@@ -432,6 +438,14 @@ impl App {
                 if let Some((at, path)) = self.awaited.take_if(|(at, _)| *at == machine) {
                     self.open_directory(at, path);
                 }
+                return;
+            }
+            News::Past(samples) => {
+                let past = &mut station.past;
+                let last_ms = past.last().map_or(0, |sample| sample.at_ms);
+                past.extend(samples.iter().filter(|sample| sample.at_ms > last_ms));
+                let end_ms = past.last().map_or(0, |sample| sample.at_ms);
+                past.retain(|sample| sample.at_ms + KEPT_MS >= end_ms);
                 return;
             }
             News::Open(place) => {

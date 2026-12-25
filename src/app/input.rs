@@ -869,10 +869,7 @@ impl App {
             return;
         }
         let hit = self.hits.hit(event.column, event.row).cloned();
-        self.hovered = match hit {
-            Some(Hit::Day(day)) => Some(day),
-            _ => None,
-        };
+        self.hovered = hit.clone();
         let Some(hit) = hit else { return };
         let pressed = matches!(event.kind, MouseEventKind::Down(MouseButton::Left));
         let wheel = match event.kind {
@@ -895,7 +892,7 @@ impl App {
                 }
             }
             _ if !pressed => {}
-            Hit::Day(_) => {}
+            Hit::Day(_) | Hit::Time(_) => {}
             Hit::Tab(tab) => self.show_list(tab),
             Hit::Period(period) => self.period = period,
             Hit::Window(window) => {

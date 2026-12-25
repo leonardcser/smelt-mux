@@ -10,8 +10,9 @@ use std::pin::Pin;
 
 use smelt_pty::{Event, Terminal};
 
+use crate::history::Sample;
+use crate::load::Load;
 use crate::machine::Machine;
-use crate::report::Load;
 
 pub use self::smelt::Smelt;
 pub use self::terminals::Terminals;
@@ -60,6 +61,8 @@ pub enum News {
     Items(Vec<Item>),
     /// How busy the machine is, and its home directory.
     Machine(Load, String),
+    /// How busy it was, oldest first. Some of it may be known.
+    Past(Vec<Sample>),
     /// Someone there wants to see a directory.
     Open(String),
     /// The source cannot tell for now, and why. What it told may still be so.

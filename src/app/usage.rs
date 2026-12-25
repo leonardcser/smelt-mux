@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use smelt_control::{UsageBy, UsageGroup, UsageQuery, UsageTotal};
 
 use super::state::now_ms;
-
-const DAY_MS: u64 = 86_400_000;
+use crate::history::DAY_MS;
 
 /// The usage of every machine by day, model and project.
 #[derive(Default)]
@@ -41,6 +40,39 @@ impl Period {
             Self::Week => today.saturating_sub(6),
             Self::Month => today.saturating_sub(29),
             Self::All => 0,
+        }
+    }
+}
+
+/// What a chart shows of each day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measure {
+    Tokens,
+    Cost,
+}
+
+impl Measure {
+    pub const EACH: [Self; 2] = [Self::Tokens, Self::Cost];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Tokens => "Tokens",
+            Self::Cost => "Cost",
+        }
+    }
+
+    /// Nothing for a cost that is not known.
+    pub fn of(self, total: &UsageTotal) -> f64 {
+        match self {
+            Self::Tokens => tokens(total) as f64,
+            Self::Cost => total.cost_usd.unwrap_or(0.0),
+        }
+    }
+
+    pub fn text(self, value: f64) -> String {
+        match self {
+            Self::Tokens => short(value as u64),
+            Self::Cost => dollars(value),
         }
     }
 }
@@ -195,10 +227,15 @@ pub fn short(count: u64) -> String {
 }
 
 pub fn price(total: &UsageTotal) -> String {
-    match total.cost_usd {
-        None => "-".into(),
-        Some(cost) if cost < 100.0 => format!("${cost:.2}"),
-        Some(cost) => format!("${cost:.0}"),
+    total.cost_usd.map_or_else(|| "-".into(), dollars)
+}
+
+/// An amount such as `$1.50` or `$12.9k`.
+fn dollars(amount: f64) -> String {
+    match amount {
+        ..99.995 => format!("${amount:.2}"),
+        ..9_999.5 => format!("${amount:.0}"),
+        _ => format!("${}", short(amount as u64)),
     }
 }
 
@@ -254,6 +291,11 @@ mod tests {
         assert_eq!(
             counts.map(short),
             ["7", "1.2k", "100k", "1.0M", "12.3M", "2.0B"]
+        );
+        let amounts = [0.0, 1.5, 99.999, 1_234.4, 12_920.5];
+        assert_eq!(
+            amounts.map(dollars),
+            ["$0.00", "$1.50", "$100", "$1234", "$12.9k"]
         );
         assert_eq!(date(0), "Jan 1");
         assert_eq!(date(11_016), "Feb 29");
