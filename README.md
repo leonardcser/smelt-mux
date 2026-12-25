@@ -77,7 +77,7 @@ In the list:
 | `J`, `K`                    | Move it down or up in its project         |
 | `v`                         | Select several                            |
 | `n`, `N`                    | The next that needs you, the one before   |
-| `/`                         | Find. `C-y` there copies the directory    |
+| `/`                         | Find                                      |
 | `tab`, `S-tab`              | The next view, the one before             |
 
 The mark of an agent says how it is:
@@ -91,6 +91,10 @@ The mark of an agent says how it is:
 | violet `●` | It has something you have not seen                           |
 | grey `○`   | It is done                                                   |
 | `✓`        | Its whole task is done                                       |
+
+In the finder, `esc` stops typing. The keys of the list then work on what is
+selected: `y` copies its path, `a` starts an agent there. `i` types again, and
+`esc` goes back. `C-y` copies the path while you type.
 
 A count repeats a move, as in `5j`. `C-g` goes back from a preview to the list.
 The mouse works everywhere.

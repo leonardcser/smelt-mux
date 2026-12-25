@@ -7,6 +7,9 @@ use super::space::Key;
 
 pub struct Finder {
     pub query: String,
+    /// Keys go to the query. Otherwise they are those of the list, and act on
+    /// what is selected.
+    pub typing: bool,
     /// It covers the window in front, and not the list.
     pub over_front: bool,
     candidates: Vec<Candidate>,
@@ -36,6 +39,7 @@ impl Finder {
     pub fn new(candidates: Vec<Candidate>, over_front: bool) -> Self {
         let mut finder = Self {
             query: String::new(),
+            typing: true,
             over_front,
             candidates: Vec::new(),
             found: Vec::new(),
@@ -45,13 +49,15 @@ impl Finder {
         finder
     }
 
-    /// Offers these from now on, and keeps what is selected.
+    /// Offers these from now on, and keeps what is selected, or else its place.
     pub fn offer(&mut self, candidates: Vec<Candidate>) {
         let selected = self.selected().map(|candidate| candidate.place.clone());
         self.candidates = candidates;
         self.rank();
         let same = |&at: &usize| Some(&self.candidates[at].place) == selected.as_ref();
-        self.cursor = self.found.iter().position(same).unwrap_or(0);
+        let end = self.found.len().saturating_sub(1);
+        let same = self.found.iter().position(same);
+        self.cursor = same.unwrap_or(self.cursor.min(end));
     }
 
     pub fn count(&self) -> usize {
@@ -72,12 +78,10 @@ impl Finder {
         self.cursor = 0;
     }
 
-    pub fn step(&mut self, up: bool) {
-        let end = self.found.len().saturating_sub(1);
-        self.cursor = match up {
-            true => (self.cursor + 1).min(end),
-            false => self.cursor.saturating_sub(1),
-        };
+    /// Moves the cursor down by rows. The best match is the lowest one.
+    pub fn step(&mut self, by: i32) {
+        let end = self.found.len().saturating_sub(1) as i32;
+        self.cursor = (self.cursor as i32).saturating_sub(by).clamp(0, end) as usize;
     }
 
     fn rank(&mut self) {
@@ -158,9 +162,11 @@ mod tests {
         finder.change(|query| query.push_str("pie"));
         assert_eq!(texts(&finder), ["~/dev/apple/pie"]);
         finder.change(String::clear);
-        finder.step(true);
+        finder.step(-1);
         finder.offer(vec![candidate("~/new", 50), candidate("~/old/app", 0)]);
         assert_eq!(finder.selected().unwrap().text, "~/old/app");
+        finder.offer(vec![candidate("~/new", 50), candidate("~/b", 0)]);
+        assert_eq!(finder.selected().unwrap().text, "~/b");
         assert_eq!(matched("op", "~/old/app"), [2, 7]);
     }
 }

@@ -16,7 +16,7 @@ use smelt_term::{
 };
 
 use super::finder::{Candidate, Place, matched};
-use super::keys::{Command, Place as Works, label};
+use super::keys::{Checkout, Command, Job, Place as Works, label};
 use super::rows::{Row, Section, Tab};
 use super::space::{Key, Space, Window};
 use super::state::{Status, now_ms};
@@ -462,7 +462,11 @@ impl Painter<'_> {
         let count = format!("{} of {}{more} ", finder.found.len(), finder.count());
         let at = width.saturating_sub(display_width(&count));
         slice.put_str(at, rows + 1, &count, fg(DIM));
-        put_input(slice, 1, rows + 1, at.saturating_sub(3), &finder.query);
+        let room = at.saturating_sub(3);
+        match finder.typing {
+            true => put_input(slice, 1, rows + 1, room, &finder.query),
+            false => put_end(slice, 1, rows + 1, room, &finder.query, fg(QUIET)),
+        };
     }
 
     fn status_line(&mut self, slice: &mut GridSlice<'_>) {
@@ -516,7 +520,8 @@ impl Painter<'_> {
         let in_front = app.screen == Screen::Front && !app.help;
         let mode = match (&app.finder, app.typing, app.anchor) {
             _ if app.help => Some(("keys", Color::White)),
-            (Some(_), ..) => Some(("find", Color::White)),
+            (Some(finder), ..) if finder.typing => Some(("find", Color::White)),
+            (Some(_), ..) => Some(("normal", Color::White)),
             (_, true, _) => Some(("typing", Color::Green)),
             (.., Some(_)) => Some(("select", Color::Yellow)),
             _ => None,
@@ -625,9 +630,18 @@ impl Painter<'_> {
             hint("q", "back");
         } else if app.help {
             hint("any key", "back");
-        } else if app.finder.is_some() {
-            hint("enter", "open");
-            hint("esc", "back");
+        } else if let Some(finder) = &app.finder {
+            if finder.typing {
+                hint("enter", "open");
+                hint("esc", "normal");
+            } else {
+                hint(
+                    &key(Command::Work(Job::CopyPath, Checkout::Selected)),
+                    "copy path",
+                );
+                hint(&key(Command::Type), "type");
+                hint("esc", "back");
+            }
         } else if app.typing {
             hint("C-g", "back");
         } else if app.screen == Screen::List {
@@ -1002,16 +1016,28 @@ fn put_all(
 /// A line of text that is typed, with the cursor at its end. A long one loses
 /// its start.
 fn put_input(slice: &mut GridSlice<'_>, col: u16, row: u16, room: u16, text: &str) -> u16 {
+    let col = put_end(slice, col, row, room, text, fg(Color::White));
+    slice.put_str(col, row, " ", Style::new().reverse());
+    slice.set_terminal_cursor_position(col, row);
+    col + 1
+}
+
+/// As much of the end of `text` as fits in `room` cells.
+fn put_end(
+    slice: &mut GridSlice<'_>,
+    col: u16,
+    row: u16,
+    room: u16,
+    text: &str,
+    style: Style,
+) -> u16 {
     let mut shown = text;
     while display_width(shown) > room {
         let mut chars = shown.chars();
         chars.next();
         shown = chars.as_str();
     }
-    let col = slice.put_str(col, row, shown, fg(Color::White));
-    slice.put_str(col, row, " ", Style::new().reverse());
-    slice.set_terminal_cursor_position(col, row);
-    col + 1
+    slice.put_str(col, row, shown, style)
 }
 
 /// `text` in at most `width` cells.

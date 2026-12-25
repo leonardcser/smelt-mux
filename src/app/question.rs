@@ -1,7 +1,7 @@
 //! Asks before something ends that cannot come back as it was.
 
+use super::App;
 use super::space::Key;
-use super::{App, Screen};
 use crate::source::Kind;
 
 /// Covers the status line until it is answered. Any key but `y` means no.
@@ -84,7 +84,7 @@ impl App {
         self.refresh();
         let text = format!("{} does not stop: {error}", self.name(key));
         // Only where keys go to the list. Elsewhere they are for a program.
-        let in_list = self.screen == Screen::List && self.is_in_list();
+        let in_list = self.is_in_list();
         if now || !in_list || self.question.is_some() || self.prompt.is_some() {
             self.message = Some(text);
         } else {

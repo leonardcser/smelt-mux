@@ -372,18 +372,24 @@ impl App {
     pub fn target(&self) -> Option<Key> {
         match self.screen {
             Screen::Front => Some(self.space()?.window()?.focus.clone()),
-            Screen::List => match &self.finder {
-                Some(finder) => match &finder.selected()?.place {
-                    Place::Agent(key) => Some(key.clone()),
-                    Place::Space { machine, project } => {
-                        let mut spaces = self.saved.spaces.iter();
-                        let space = spaces.find(|space| space.is(machine, project))?;
-                        Some(space.window()?.focus.clone())
-                    }
-                    Place::Directory { .. } => None,
-                },
-                None => self.row_key(self.rows.get(self.cursor)?),
-            },
+            Screen::List => self.row_key(&self.selected_row()?),
+        }
+    }
+
+    /// The row at the cursor of the finder, or else of the list. A directory
+    /// has none.
+    fn selected_row(&self) -> Option<Row> {
+        let Some(finder) = &self.finder else {
+            return self.rows.get(self.cursor).cloned();
+        };
+        match &finder.selected()?.place {
+            Place::Agent(key) => Some(Row::Agent(key.clone())),
+            Place::Space { machine, project } => {
+                let mut spaces = self.saved.spaces.iter();
+                let at = spaces.position(|space| space.is(machine, project))?;
+                Some(Row::Space(at))
+            }
+            Place::Directory { .. } => None,
         }
     }
 
@@ -414,6 +420,22 @@ impl App {
 
     /// The machine and directory of what is selected or in front.
     fn directory(&self) -> Option<(String, String)> {
+        if self.finder.is_some() {
+            return match self.found_place()? {
+                Place::Directory { machine, path } => {
+                    let home = &self.station(&machine)?.home;
+                    // One that has not said where its home is keeps the `~`.
+                    let home = if home.is_empty() { "~" } else { home };
+                    let path = places::expand(&path, home.as_ref());
+                    Some((machine, path.display().to_string()))
+                }
+                _ => {
+                    let key = self.target()?;
+                    let cwd = self.cwd(&key)?.to_owned();
+                    Some((key.machine, cwd))
+                }
+            };
+        }
         let key = self.target().or_else(|| {
             let window = self.space()?.window()?;
             Some(window.focus.clone())
@@ -947,6 +969,7 @@ impl App {
             self.show_list(Tab::Agents);
         }
         self.typing = false;
+        self.anchor = None;
         self.finder = Some(Finder::new(self.candidates(), over_front));
         for at in 0..self.stations.len() {
             self.look_around(at);
@@ -1018,24 +1041,16 @@ impl App {
 
     /// Opens what the finder found, or the directory typed into it.
     fn accept(&mut self) {
-        let Some(place) = self.found_place() else {
-            return;
-        };
-        match place {
-            Place::Agent(key) => self.open(&key),
-            Place::Space { machine, project } => {
-                let mut spaces = self.saved.spaces.iter();
-                if let Some(at) = spaces.position(|space| space.is(&machine, &project)) {
-                    self.go(at);
-                }
-            }
-            Place::Directory { machine, path } => {
+        match self.found_place() {
+            Some(Place::Directory { machine, path }) => {
                 self.leave_finder();
                 let mut stations = self.stations.iter();
                 if let Some(at) = stations.position(|at| at.machine.name == machine) {
                     self.open_directory(at, path);
                 }
             }
+            Some(_) => self.open_row(),
+            None => {}
         }
     }
 
@@ -1046,21 +1061,9 @@ impl App {
         place.or_else(|| self.typed_place(&finder.query))
     }
 
-    /// Copies the directory of what the finder selects.
+    /// Copies the directory of what the finder selects, and leaves it.
     fn copy_found(&mut self) {
-        let Some(place) = self.found_place() else {
-            return;
-        };
-        let path = match place {
-            Place::Agent(key) => self.cwd(&key).map(str::to_owned),
-            Place::Space { machine, project } => {
-                let mut spaces = self.saved.spaces.iter();
-                let space = spaces.find(|space| space.is(&machine, &project));
-                space.map(|space| space.dir.clone())
-            }
-            Place::Directory { path, .. } => Some(path),
-        };
-        if let Some(path) = path {
+        if let Some((_, path)) = self.directory() {
             self.leave_finder();
             self.copy_path(path);
         }

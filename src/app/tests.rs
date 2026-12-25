@@ -216,6 +216,36 @@ async fn the_finder_keeps_its_keys_whatever_starts() {
 }
 
 #[tokio::test]
+async fn keys_of_the_list_work_on_what_the_finder_selects() {
+    let mut app = app();
+    app.stations[0].home = "/home/me".into();
+    app.stations[0].places = vec!["~/dev/one".into(), "~/dev/two".into()];
+    app.learn(0, AGENT, items(&["a1", "b2"]));
+    let esc = |app: &mut App| app.input(&mut Surface::default(), Event::Key(KeyCode::Esc.into()));
+    press(&mut app, "/dev");
+    esc(&mut app);
+    press(&mut app, "ky");
+    assert_eq!(app.copied, ["/home/me/dev/two"]);
+    press(&mut app, "ggGy");
+    assert_eq!(app.copied[1], "/home/me/dev/one");
+    press(&mut app, "i");
+    app.input(&mut Surface::default(), Event::Paste("/two".into()));
+    esc(&mut app);
+    press(&mut app, "y");
+    assert_eq!(app.copied[2], "/home/me/dev/two");
+    esc(&mut app);
+    assert!(app.finder.is_none());
+
+    press(&mut app, "/b2");
+    esc(&mut app);
+    press(&mut app, "s");
+    assert_eq!(list(&app), ">a1 stashed");
+    press(&mut app, "dd");
+    assert!(app.stopping.contains(&key(&app, AGENT, "b2")));
+    assert!(app.finder.unwrap().selected().is_none());
+}
+
+#[tokio::test]
 async fn what_ends_work_asks_first() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));

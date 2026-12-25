@@ -111,7 +111,9 @@ impl App {
         } else if let Some(prompt) = &mut self.prompt {
             prompt.text.push_str(text.trim());
         } else if let Some(finder) = &mut self.finder {
-            finder.change(|query| query.push_str(text.trim()));
+            if finder.typing {
+                finder.change(|query| query.push_str(text.trim()));
+            }
         } else if let Some(key) = self.typing_into()
             && !self.type_ahead(&key, Event::Paste(text.to_owned()))
             && let Some(view) = self.views.get(&key)
@@ -133,7 +135,7 @@ impl App {
             self.help = false;
         } else if self.prompt.is_some() {
             self.answer(key);
-        } else if self.finder.is_some() && self.strokes.is_empty() && self.search(key) {
+        } else if self.strokes.is_empty() && self.search(key) {
         } else if self.reading.is_some() {
             self.read(key);
         } else {
@@ -143,7 +145,8 @@ impl App {
 
     /// Whether keys are for the list, and not for what is typed.
     pub fn is_in_list(&self) -> bool {
-        self.screen == Screen::List && !self.typing && self.finder.is_none()
+        let types = self.typing || self.finder.as_ref().is_some_and(|finder| finder.typing);
+        self.screen == Screen::List && !types
     }
 
     /// A key that may be part of a binding.
@@ -225,6 +228,7 @@ impl App {
 
     pub fn command(&mut self, command: &Command) {
         match command {
+            command if self.finder_command(command) => {}
             Command::Agents => self.toggle_list(Tab::Agents),
             Command::Projects => self.toggle_list(Tab::Projects),
             Command::Usage => self.toggle_list(Tab::Usage),
@@ -249,6 +253,26 @@ impl App {
             command if self.list_command(command) => {}
             command => self.window_command(command),
         }
+    }
+
+    /// Whether the finder has its own way with `command`.
+    fn finder_command(&mut self, command: &Command) -> bool {
+        let Some(finder) = &mut self.finder else {
+            return false;
+        };
+        match command {
+            Command::Find | Command::Type => finder.typing = true,
+            Command::Open => self.accept(),
+            Command::Close => self.leave_finder(),
+            // Its rows have an order of their own, and no groups.
+            Command::MoveGroup(_)
+            | Command::NextCall(_)
+            | Command::SelectMany
+            | Command::Shift(_)
+            | Command::SwitchView(_) => {}
+            _ => return false,
+        }
+        true
     }
 
     fn toggle_list(&mut self, tab: Tab) {
@@ -499,8 +523,13 @@ impl App {
     }
 
     /// Moves the cursor by selectable rows, and into the sections. At an end it
-    /// stays there or goes on at the other one.
+    /// stays there or goes on at the other one. In the finder it stays.
     fn step(&mut self, by: i32, loops: bool) {
+        if let Some(finder) = &mut self.finder {
+            finder.step(by);
+            self.moved = Instant::now();
+            return;
+        }
         let mut stops = self.stops();
         if self.anchor.is_some() {
             // A selection stays in its section.
@@ -538,11 +567,11 @@ impl App {
         }
     }
 
-    fn open_row(&mut self) {
-        match self.rows.get(self.cursor) {
-            Some(Row::Agent(key)) => self.open(&key.clone()),
-            Some(Row::Space(space)) => self.go(*space),
-            Some(&Row::Window(space, window)) => {
+    pub fn open_row(&mut self) {
+        match self.selected_row() {
+            Some(Row::Agent(key)) => self.open(&key),
+            Some(Row::Space(space)) => self.go(space),
+            Some(Row::Window(space, window)) => {
                 self.saved.spaces[space].select(window);
                 self.go(space);
             }
@@ -556,7 +585,11 @@ impl App {
         (anchor.min(self.cursor)..=anchor.max(self.cursor)).contains(&row)
     }
 
+    /// What commands act on.
     pub fn selected_rows(&self) -> Vec<Row> {
+        if self.finder.is_some() {
+            return self.selected_row().into_iter().collect();
+        }
         let rows = self.rows.iter().enumerate();
         let rows = rows.filter(|(at, _)| self.is_selected(*at));
         rows.map(|(_, row)| row.clone()).collect()
@@ -658,21 +691,21 @@ impl App {
         }
     }
 
-    /// Whether the finder takes the key.
+    /// Whether the key goes to the finder's query.
     fn search(&mut self, key: KeyEvent) -> bool {
-        let Some(finder) = &mut self.finder else {
+        let Some(finder) = self.finder.as_mut().filter(|finder| finder.typing) else {
             return false;
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => self.leave_finder(),
+            KeyCode::Esc => finder.typing = false,
             KeyCode::Char('c') if ctrl => self.leave_finder(),
             KeyCode::Enter => self.accept(),
             KeyCode::Char('y') if ctrl => self.copy_found(),
-            KeyCode::Up => finder.step(true),
-            KeyCode::Down => finder.step(false),
-            KeyCode::Char('p' | 'k') if ctrl => finder.step(true),
-            KeyCode::Char('n' | 'j') if ctrl => finder.step(false),
+            KeyCode::Up => finder.step(-1),
+            KeyCode::Down => finder.step(1),
+            KeyCode::Char('p' | 'k') if ctrl => finder.step(-1),
+            KeyCode::Char('n' | 'j') if ctrl => finder.step(1),
             _ => {
                 let mut query = finder.query.clone();
                 if !edit(&mut query, key) {
@@ -884,13 +917,7 @@ impl App {
                 }
             }
             Hit::Pane(key) => self.pane_mouse(key, event),
-            Hit::Row(_) if wheel != 0 => self.step(wheel, false),
-            Hit::Found(_) if wheel != 0 => {
-                if let Some(finder) = &mut self.finder {
-                    finder.step(wheel < 0);
-                    self.moved = Instant::now();
-                }
-            }
+            Hit::Row(_) | Hit::Found(_) if wheel != 0 => self.step(wheel, false),
             _ if !pressed => {}
             Hit::Day(_) | Hit::Time(_) => {}
             Hit::Tab(tab) => self.show_list(tab),
