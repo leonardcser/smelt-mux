@@ -1,5 +1,7 @@
 //! A machine that agents and terminals run on.
 
+use std::process::Stdio;
+
 use smelt_control::{Host, Program};
 use tokio::process::Command;
 
@@ -73,7 +75,9 @@ impl Machine {
 
     /// What smelt-mux there prints for `args`.
     pub async fn ask(&self, args: &[&str]) -> Result<String, String> {
-        let output = self.command(args)?.output().await;
+        let mut command = self.command(args)?;
+        // An `ssh` that has the terminal takes the keys typed meanwhile.
+        let output = command.stdin(Stdio::null()).output().await;
         let output = output.map_err(|error| error.to_string())?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
