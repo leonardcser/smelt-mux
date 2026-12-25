@@ -48,3 +48,9 @@ On another machine, put `ssh <machine>` in front.
 - `text` prints the scrollback too, so pipe it through `tail`.
 - A program that ends leaves its last screen until you or the user stop it.
 - Stop only the ones you started.
+
+## Showing a directory
+
+`smelt-mux open <dir>` puts a directory in front of the user, on the machine you
+run it on. That takes the screen from what they look at, so do it only when they
+ask.

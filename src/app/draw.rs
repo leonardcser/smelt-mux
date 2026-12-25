@@ -28,17 +28,19 @@ const PREVIEW: PaintId = PaintId(3);
 const STATUS: PaintId = PaintId(4);
 const PAGE: PaintId = PaintId(5);
 const POPUP: PaintId = PaintId(6);
-/// The line above the panes, where the ones at the top have their titles.
-const EDGE: PaintId = PaintId(7);
 /// The first pane of the window in front.
 pub const PANES: u64 = 100;
 
-const RULE: Color = Color::AnsiValue(238);
+/// Lines, in the grays of smelt.
+const RULE: Color = Color::AnsiValue(237);
+const ACTIVE_RULE: Color = Color::AnsiValue(245);
 /// Text that is there to be found, not to be read.
 const DIM: Color = Color::AnsiValue(242);
 const QUIET: Color = Color::AnsiValue(245);
 const BAR: Color = Color::AnsiValue(234);
 const BADGE: Color = Color::AnsiValue(237);
+/// Behind the tab that shows.
+const RAISED: Color = Color::AnsiValue(236);
 const SELECTED: Color = Color::DarkGrey;
 const AGENT: Color = rgb(234, 179, 8);
 const WORKING: Color = rgb(217, 119, 6);
@@ -79,7 +81,7 @@ pub fn draw<W: Write>(
     let style = LayoutStyle {
         dividers: DividerStyles {
             normal: fg(RULE),
-            active: fg(Color::Grey),
+            active: fg(ACTIVE_RULE),
         },
         ..LayoutStyle::default()
     };
@@ -107,20 +109,12 @@ fn layout(app: &App) -> LayoutTree {
     let body = if app.help || app.screen == Screen::List && app.tab == Tab::Usage {
         LayoutTree::leaf(PAGE)
     } else if let (Screen::Front, Some(window)) = (app.screen, window) {
-        let mut rows = vec![fill(window.layout(PANES)), row(STATUS)];
-        if has_titles(window) {
-            rows.insert(0, row(EDGE));
-        }
-        return LayoutTree::vbox(rows);
+        return LayoutTree::vbox(vec![fill(window.layout(PANES)), row(STATUS)]);
     } else {
         let (list, preview) = (LayoutTree::leaf(LIST), LayoutTree::leaf(PREVIEW));
         LayoutTree::split(app.sidebar.clone(), list, preview)
     };
     LayoutTree::vbox(vec![row(HEADER), fill(body), row(STATUS)])
-}
-
-fn has_titles(window: &Window) -> bool {
-    window.zoomed || window.panes.all().len() > 1
 }
 
 /// The first row to show, so `cursor` is in view.
@@ -166,7 +160,6 @@ impl Painter<'_> {
                 }
             }
             STATUS => self.status_line(slice),
-            EDGE => slice.rule_h(0, fg(RULE)),
             PAGE if self.app.help => self.help(slice),
             PAGE => self.usage(slice),
             POPUP => {
@@ -185,26 +178,36 @@ impl Painter<'_> {
         let mut col = 1;
         for tab in Tab::EACH {
             let is_shown = !self.app.help && self.app.tab == tab;
-            let style = match is_shown {
-                true => fg(Color::White).bold(),
-                false => fg(DIM),
-            };
-            let text = format!(" {} ", tab.label());
-            let width = display_width(&text);
-            let place = Rect::new(col, 0, width, 1);
-            self.hits
-                .record_local(slice.grid_rect(), place, Hit::Tab(tab));
-            col = slice.put_str(col, 0, &text, style);
+            col = self.pill(slice, (col, 0), tab.label(), is_shown, Hit::Tab(tab));
         }
         let machine = self.app.target().map(|key| key.machine);
         let station = machine.and_then(|name| self.app.station(&name));
         let station = station.unwrap_or(&self.app.stations[0]);
-        let load = load(station);
+        let load = load(station, 0);
         let width: u16 = load.iter().map(|(text, _)| display_width(text)).sum();
         let at = slice.width().saturating_sub(width + 1);
         if at > col && self.app.tab != Tab::Usage && !self.app.help {
             put_all(slice, at, 0, &load, None);
         }
+    }
+
+    /// One of several to choose from, raised if it is the one that shows.
+    fn pill(
+        &mut self,
+        slice: &mut GridSlice<'_>,
+        (col, row): (u16, u16),
+        label: &str,
+        is_shown: bool,
+        hit: Hit,
+    ) -> u16 {
+        let style = match is_shown {
+            true => fg(Color::White).bg(RAISED).bold(),
+            false => fg(DIM),
+        };
+        let end = slice.put_str(col, row, &format!(" {label} "), style);
+        let place = Rect::new(col, row, end.saturating_sub(col), 1);
+        self.hits.record_local(slice.grid_rect(), place, hit);
+        end
     }
 
     /// A program that shows something, or why it does not.
@@ -245,7 +248,8 @@ impl Painter<'_> {
         }
     }
 
-    /// Joins the lines, and puts the title of each pane on the one above it.
+    /// Joins the dividers with the line of the header, and marks the ones
+    /// around the focused pane.
     fn edges(&self, grid: &mut Grid, layout: &ResolvedLayout) {
         for split in layout.splits() {
             let line = split.divider.rect;
@@ -255,39 +259,49 @@ impl Painter<'_> {
                 cell.set(0, 0, '┬', fg(RULE));
             }
         }
-        let Some(window) = self.app.space().and_then(Space::window) else {
-            return;
-        };
-        if layout.leaf_rect(EDGE).is_none() {
-            return;
-        }
-        for (at, pane) in (PANES..).zip(window.shown()) {
-            let Some(rect) = layout.leaf_rect(PaintId(at)) else {
-                continue;
-            };
-            let edge = Rect::new(rect.x, rect.y.saturating_sub(1), rect.width, 1);
-            self.title(&mut grid.slice_mut(edge), window, &pane.key);
+        if let Some(window) = self.app.space().and_then(Space::window) {
+            self.mark_focus(grid, layout, window);
         }
     }
 
-    fn title(&self, slice: &mut GridSlice<'_>, window: &Window, key: &Key) {
-        let width = slice.width();
-        let (line, style) = match *key == window.focus {
-            true => (fg(QUIET), fg(Color::White).bold()),
-            false => (fg(RULE), fg(DIM)),
+    fn mark_focus(&self, grid: &mut Grid, layout: &ResolvedLayout, window: &Window) {
+        let shown = window.shown();
+        let at = shown.iter().position(|pane| pane.key == window.focus);
+        let Some(at) = at else { return };
+        let Some(focus) = layout.leaf_rect(PaintId(PANES + at as u64)) else {
+            return;
         };
-        slice.rule_h(0, line);
-        let mut col = slice.put_str(1, 0, " ", style);
-        if let Some((glyph, color)) = self.app.glyph(key) {
-            col = slice.put_str(col, 0, &format!("{glyph} "), fg(color));
-        }
-        let title = shorten(&self.app.title(key), width.saturating_sub(col + 2));
-        slice.put_str(col, 0, &format!("{title} "), style);
-        if window.zoomed {
-            let others = window.panes.all().len() - 1;
-            let text = format!(" {others} hidden ");
-            let at = width.saturating_sub(display_width(&text) + 1);
-            slice.put_str(at, 0, &text, fg(DIM));
+        // The cells next to it, with the corners.
+        let columns = focus.x.saturating_sub(1)..=focus.right();
+        let rows = focus.y.saturating_sub(1)..=focus.bottom();
+        for split in layout.splits() {
+            let mut line = split.divider.rect;
+            if shown.len() == 2 {
+                // It is next to both, so each has a half of it, like in tmux.
+                let half = |size: u16| {
+                    if at == 0 {
+                        (0, size / 2)
+                    } else {
+                        (size / 2, size.div_ceil(2))
+                    }
+                };
+                match split.split.axis() {
+                    Axis::Horizontal => {
+                        let (skip, size) = half(line.height);
+                        (line.y, line.height) = (line.y + skip, size);
+                    }
+                    Axis::Vertical => {
+                        let (skip, size) = half(line.width);
+                        (line.x, line.width) = (line.x + skip, size);
+                    }
+                }
+            }
+            for y in (line.y..line.bottom()).filter(|y| rows.contains(y)) {
+                for x in (line.x..line.right()).filter(|x| columns.contains(x)) {
+                    let mut cell = grid.slice_mut(Rect::new(x, y, 1, 1));
+                    cell.restyle(0, 0, fg(ACTIVE_RULE));
+                }
+            }
         }
     }
 
@@ -315,7 +329,8 @@ impl Painter<'_> {
         for (row, at) in (app.top..app.rows.len()).take(height).enumerate() {
             let row = row as u16;
             let selected = app.is_selected(at);
-            if app.rows[at].is_selectable() {
+            let row_at = &app.rows[at];
+            if row_at.is_selectable() || matches!(row_at, Row::Section(..)) {
                 let place = Rect::new(0, row, width, 1);
                 self.hits
                     .record_local(slice.grid_rect(), place, Hit::Row(at));
@@ -340,7 +355,7 @@ impl Painter<'_> {
         match &app.rows[at] {
             Row::Blank => {}
             Row::Section(section, count) => {
-                let style = if selected { base } else { fg(DIM).dim() };
+                let style = fg(DIM).dim();
                 slice.rule_h(row, style);
                 let text = format!("─ {} ({count}) ", section.label());
                 slice.put_str(0, row, &text, style);
@@ -378,13 +393,13 @@ impl Painter<'_> {
                 let (glyph, color) = app.window_glyph(window);
                 let col = slice.put_str(3, row, &format!("{glyph} "), base.fg(color));
                 let col = slice.put_str(col, row, &format!("{} ", at + 1), base.fg(QUIET));
-                let mut title = app.window_title(window);
+                let mut name = app.window_name(window);
                 let others = window.panes.all().len() - 1;
                 if others > 0 {
-                    title.push_str(&format!(" +{others}"));
+                    name.push_str(&format!(" +{others}"));
                 }
-                let title = shorten(&title, slice.width().saturating_sub(col + 1));
-                slice.put_str(col, row, &title, base);
+                let name = shorten(&name, slice.width().saturating_sub(col + 1));
+                slice.put_str(col, row, &name, base);
             }
             Row::Agent(key) => {
                 if let Some(item) = app.items.get(key) {
@@ -439,7 +454,7 @@ impl Painter<'_> {
         }
         if let Some(prompt) = &app.prompt {
             let (text, hint) = match prompt.ask {
-                Ask::WindowName => ("rename window", "empty for its own title"),
+                Ask::WindowName => ("rename window", "empty for its own name"),
                 Ask::WindowNumber => ("move window to", "a number"),
             };
             let col = badge(slice, text, Color::White);
@@ -463,7 +478,7 @@ impl Painter<'_> {
                     (.., Some(_)) => ("select", Color::Yellow),
                     _ => (app.tab.label(), Color::White),
                 };
-                badge(slice, &text.to_lowercase(), color)
+                badge(slice, text, color)
             }
         };
         let right = self.right_side();
@@ -488,19 +503,19 @@ impl Painter<'_> {
         let project = format!("{} ", space.project);
         col = slice.put_str(col, 0, &project, badge.fg(Color::White)) + 1;
         // As wide as they all fit, but still to be told apart.
-        let titles = space
+        let names = space
             .windows
             .iter()
-            .map(|window| self.app.window_title(window));
-        let titles: Vec<_> = titles.map(|title| shorten(&title, 28)).collect();
+            .map(|window| self.app.window_name(window));
+        let names: Vec<_> = names.map(|name| shorten(&name, 28)).collect();
         // The number, the glyph and the gap around each.
-        let widths = titles.iter().map(|title| display_width(title) + 6);
+        let widths = names.iter().map(|name| display_width(name) + 6);
         let room = slice.width().saturating_sub(col + 12);
         let each = match widths.sum::<u16>() <= room {
             true => 28,
-            false => (room / titles.len().max(1) as u16).saturating_sub(6).max(4),
+            false => (room / names.len().max(1) as u16).saturating_sub(6).max(4),
         };
-        for (at, (window, title)) in space.windows.iter().zip(&titles).enumerate() {
+        for (at, (window, name)) in space.windows.iter().zip(&names).enumerate() {
             let active = at == space.active;
             let style = match active {
                 true => fg(Color::White).bg(BAR).bold(),
@@ -509,15 +524,14 @@ impl Painter<'_> {
             let start = col;
             col = slice.put_str(col, 0, &format!("{} ", at + 1), style);
             let (glyph, color) = self.app.window_glyph(window);
-            // What is active is in view, and a terminal has no news.
-            if glyph != TERMINAL && !active {
+            if glyph != TERMINAL {
                 col = slice.put_str(col, 0, &format!("{glyph} "), style.fg(color));
             }
-            let mut title = shorten(title, each);
+            let mut name = shorten(name, each);
             if window.zoomed {
-                title.push_str(" Z");
+                name.push_str(" Z");
             }
-            col = slice.put_str(col, 0, &title, style);
+            col = slice.put_str(col, 0, &name, style);
             let place = Rect::new(start, 0, col.saturating_sub(start), 1);
             self.hits
                 .record_local(slice.grid_rect(), place, Hit::Window(at));
@@ -546,22 +560,12 @@ impl Painter<'_> {
             hint("enter", "open");
             hint("esc", "back");
         } else if app.typing {
-            hint("C-g", "back to the list");
+            hint("C-g", "back");
         } else if app.screen == Screen::List {
             match app.tab {
                 Tab::Usage => hint("h l", "period"),
-                Tab::Agents => {
-                    hint(&key(Command::Open), "open");
-                    hint(&key(Command::Type), "type");
-                    hint(&key(Command::NewAgent), "new");
-                    hint(&key(Command::Stop), "stop");
-                    hint(&key(Command::Find), "find");
-                }
-                Tab::Projects => {
-                    hint(&key(Command::Open), "open");
-                    hint(&key(Command::Stop), "close");
-                    hint(&key(Command::Find), "find");
-                }
+                Tab::Agents => hint(&key(Command::Type), "type"),
+                Tab::Projects => {}
             }
             hint(&key(Command::Help), "keys");
         } else {
@@ -583,21 +587,22 @@ impl Painter<'_> {
         parts
     }
 
-    /// The bindings that may follow the keys so far.
+    /// The bindings that may follow the keys so far. After the prefix that is
+    /// nearly all of them, so only a few to start with show.
     fn next_keys(&self, slice: &mut GridSlice<'_>, mut col: u16) {
         let app = self.app;
         let in_list = app.screen == Screen::List && !app.typing;
-        let mut end = slice.width();
-        if app.strokes == [app.keys.prefix] {
-            // Always there, as not all of them fit.
-            let bold = fg(Color::White).bg(BAR).bold();
-            end = end.saturating_sub(9);
-            slice.put_str(end, 0, " ? ", bold);
-            slice.put_str(end + 3, 0, "keys", fg(DIM).bg(BAR));
-        }
+        let end = slice.width();
+        let all = app.strokes != [app.keys.prefix];
         for binding in app.keys.after(in_list, &app.strokes) {
-            // The windows show their numbers themselves.
-            if matches!(binding.command, Command::SelectWindow(_) | Command::Help) {
+            let is_first_step = matches!(
+                binding.command,
+                Command::Agents
+                    | Command::Find
+                    | Command::NewWindow { at_end: false }
+                    | Command::Help
+            );
+            if !all && !is_first_step {
                 continue;
             }
             let keys = label(&binding.strokes[app.strokes.len()..]);
@@ -683,18 +688,17 @@ impl App {
         }
     }
 
-    fn title(&self, key: &Key) -> String {
-        if let Some(item) = self.items.get(key) {
-            return item.title.clone();
+    /// The name the user gave a window, or that of what has the focus in it.
+    fn window_name(&self, window: &Window) -> String {
+        if let Some(name) = &window.name {
+            return name.clone();
         }
-        let known = self.panes().find(|pane| pane.key == *key);
-        let known = known.filter(|pane| !pane.title.is_empty());
-        known.map_or_else(|| "starting".into(), |pane| pane.title.clone())
-    }
-
-    fn window_title(&self, window: &Window) -> String {
-        let name = window.name.clone();
-        name.unwrap_or_else(|| self.title(&window.focus))
+        if let Some(item) = self.items.get(&window.focus) {
+            return item.name();
+        }
+        let mut panes = window.panes.all().into_iter();
+        let known = panes.find(|pane| pane.key == window.focus && !pane.name.is_empty());
+        known.map_or_else(|| "starting".into(), |pane| pane.name.clone())
     }
 
     /// Writes the name of a project, with its machine if that is another one.
@@ -782,12 +786,14 @@ impl App {
         if room < 2 {
             return;
         }
-        if !item.worktree.is_empty() {
-            let place = shorten(&format!("⎇ {}", item.worktree), room);
-            let style = if selected { dim } else { fg(WORKTREE) };
-            slice.put_str(col, row, &place, style);
-        } else if item.slug != item.title {
-            slice.put_str(col, row, &shorten(&item.slug, room), dim.italic());
+        let name = item.name();
+        if name != item.title {
+            let style = match item.worktree.is_empty() {
+                true => dim.italic(),
+                false if selected => dim,
+                false => fg(WORKTREE),
+            };
+            slice.put_str(col, row, &shorten(&name, room), style);
         }
     }
 
@@ -869,10 +875,13 @@ fn glyph(status: Status, selected: bool) -> (char, Color) {
     (glyph, color)
 }
 
-/// How busy a machine is, after its name.
-fn load(station: &Station) -> Vec<(String, Style)> {
+/// How busy a machine is, after its name in at least `width` cells. The numbers
+/// take the same room whatever they are.
+fn load(station: &Station, width: u16) -> Vec<(String, Style)> {
     let color = station.color.unwrap_or(QUIET);
-    let mut parts = vec![(format!(" {} ", station.machine.name), fg(color))];
+    let name = &station.machine.name;
+    let gap = width.saturating_sub(display_width(name)).into();
+    let mut parts = vec![(format!(" {name}{:gap$} ", ""), fg(color))];
     let Some(load) = station.load else {
         return parts;
     };
@@ -885,7 +894,7 @@ fn load(station: &Station) -> Vec<(String, Style)> {
             _ => fg(QUIET),
         };
         parts.push((format!(" {name}"), fg(DIM)));
-        parts.push((format!(" {used}% "), style));
+        parts.push((format!(" {used:>3}% "), style));
     }
     parts
 }

@@ -56,7 +56,7 @@ pub struct Pane {
     pub cwd: String,
     /// What it was called last, for while it does not run.
     #[serde(default)]
-    pub title: String,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,7 +344,7 @@ impl Node {
                 id: String::new(),
             },
             cwd: String::new(),
-            title: String::new(),
+            name: String::new(),
         })
     }
 
@@ -444,7 +444,7 @@ mod tests {
         Pane {
             key: key(id),
             cwd: "/".into(),
-            title: String::new(),
+            name: String::new(),
         }
     }
 

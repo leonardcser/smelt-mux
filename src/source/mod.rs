@@ -59,6 +59,8 @@ pub enum News {
     Items(Vec<Item>),
     /// How busy the machine is, and its home directory.
     Machine(Load, String),
+    /// Someone there wants to see a directory.
+    Open(String),
     /// The source cannot tell for now, and why. What it told may still be so.
     Lost(String),
 }
@@ -83,6 +85,18 @@ pub struct Item {
     pub finished_at_ms: Option<u64>,
     /// Its user looks at it, wherever that is.
     pub watched: bool,
+}
+
+impl Item {
+    /// What tells it apart: its worktree, or what it is about in short.
+    pub fn name(&self) -> String {
+        if !self.worktree.is_empty() {
+            return format!("⎇ {}", self.worktree);
+        }
+        let is_short = !self.slug.is_empty();
+        let name = if is_short { &self.slug } else { &self.title };
+        name.clone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

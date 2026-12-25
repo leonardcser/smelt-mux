@@ -6,7 +6,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::{AGENT, DIM, Painter, QUIET, RULE, fg, load, put_all, shorten};
-use crate::app::usage::{Part, Period, date, price, short, tokens};
+use crate::app::usage::{Part, Period, date, input, price, short, tokens};
 use crate::app::{Hit, Link};
 
 /// The rows of the chart without its labels.
@@ -17,17 +17,11 @@ const SCALE: u16 = 7;
 impl Painter<'_> {
     pub(super) fn usage(&mut self, slice: &mut GridSlice<'_>) {
         let app = self.app;
-        let mut col = 2;
+        let mut col = 1;
         for period in Period::EACH {
-            let style = match period == app.period {
-                true => fg(Color::White).bold(),
-                false => fg(DIM),
-            };
-            let text = period.label();
-            let place = Rect::new(col, 1, display_width(text), 1);
-            self.hits
-                .record_local(slice.grid_rect(), place, Hit::Period(period));
-            col = slice.put_str(col, 1, text, style) + 3;
+            let is_shown = period == app.period;
+            let hit = Hit::Period(period);
+            col = self.pill(slice, (col, 1), period.label(), is_shown, hit);
         }
         if !app.usage.is_known() {
             slice.put_str(2, 3, "adding up", fg(DIM));
@@ -35,13 +29,13 @@ impl Painter<'_> {
             return;
         }
         let total = app.usage.total(app.period);
-        let cached = (total.cache_read_tokens * 100).checked_div(total.prompt_tokens);
+        let cached = (total.cache_read_tokens * 100).checked_div(input(&total));
         let mut col = 2;
         for (value, name) in [
             (short(tokens(&total)), "tokens"),
             (price(&total), "cost"),
             (short(total.completion_tokens), "output"),
-            (format!("{}%", cached.unwrap_or(0)), "from cache"),
+            (format!("{}%", cached.unwrap_or(0)), "input cached"),
             (short(total.calls), "requests"),
         ] {
             slice.put_str(col, 3, &value, fg(Color::White).bold());
@@ -150,8 +144,13 @@ impl Painter<'_> {
     fn machines(&self, slice: &mut GridSlice<'_>, top: u16) {
         let app = self.app;
         slice.put_str(2, top, "Load", fg(Color::White).bold());
+        let names = app
+            .stations
+            .iter()
+            .map(|it| display_width(&it.machine.name));
+        let names = names.max().unwrap_or(0);
         for (row, station) in (top + 1..).zip(&app.stations) {
-            let col = put_all(slice, 1, row, &load(station), None) + 2;
+            let col = put_all(slice, 1, row, &load(station, names), None) + 2;
             let down = station.feeds.iter().find_map(|feed| match &feed.link {
                 Link::Down(error) => Some(&**error),
                 _ => None,

@@ -67,27 +67,6 @@ pub struct Start {
     pub command: Vec<String>,
 }
 
-impl Start {
-    /// The directory to run in, which exists.
-    fn directory(&self) -> Result<PathBuf> {
-        let here = std::env::current_dir()?;
-        let directory = match &self.cwd {
-            None => here,
-            Some(cwd) => {
-                let home = std::env::home_dir().unwrap_or_default();
-                here.join(places::expand(&cwd.to_string_lossy(), &home))
-            }
-        };
-        let directory = directory
-            .canonicalize()
-            .with_context(|| format!("no such directory: {}", directory.display()))?;
-        if !directory.is_dir() {
-            bail!("not a directory: {}", directory.display());
-        }
-        Ok(directory)
-    }
-}
-
 /// The files of one terminal.
 struct Files {
     record: PathBuf,
@@ -158,7 +137,7 @@ fn directory() -> Result<PathBuf> {
 }
 
 /// Whoever reaches a socket types as the user, so only the user may.
-fn private(path: PathBuf) -> Result<PathBuf> {
+pub fn private(path: PathBuf) -> Result<PathBuf> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -171,7 +150,7 @@ fn private(path: PathBuf) -> Result<PathBuf> {
 pub async fn start(start: Start) -> Result<String> {
     let id = format!("{:08x}", RandomState::new().hash_one(0) as u32);
     let files = Files::of(&id)?;
-    let directory = start.directory()?;
+    let directory = places::directory(start.cwd.as_deref().unwrap_or(Path::new(".")))?;
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.args(["terminal", "run", &id]);
     if let Some(name) = &start.name {

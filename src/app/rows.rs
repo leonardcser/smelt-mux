@@ -18,9 +18,9 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Agents => "Agents",
-            Self::Projects => "Projects",
-            Self::Usage => "Usage",
+            Self::Agents => "agents",
+            Self::Projects => "projects",
+            Self::Usage => "usage",
         }
     }
 
@@ -43,12 +43,12 @@ pub enum Section {
 impl Section {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Parked => "Parked",
-            Self::Stashed => "Stashed",
+            Self::Parked => "parked",
+            Self::Stashed => "stashed",
         }
     }
 
-    fn of(status: Status) -> Option<Self> {
+    pub fn of(status: Status) -> Option<Self> {
         match status {
             Status { stashed: true, .. } => Some(Self::Stashed),
             Status { parked: true, .. } => Some(Self::Parked),
@@ -75,15 +75,12 @@ pub enum Row {
 
 impl Row {
     pub fn is_selectable(&self) -> bool {
-        !matches!(self, Self::Group { .. } | Self::Blank)
+        matches!(self, Self::Agent(_) | Self::Space(_) | Self::Window(..))
     }
 
-    /// The first row of a project or a section.
+    /// The first row of a project.
     pub fn is_head(&self) -> bool {
-        matches!(
-            self,
-            Self::Group { .. } | Self::Section(..) | Self::Space(_)
-        )
+        matches!(self, Self::Group { .. } | Self::Space(_))
     }
 }
 
@@ -224,8 +221,8 @@ mod tests {
             rows.collect()
         };
         let front = ["mac:zoo c-branch", "b", "c", "dev:app a-branch", "a", ""];
-        assert_eq!(show(false), [&front[..], &["Stashed 1"]].concat());
-        let stashed = ["Stashed 1", "mac:app stashed-branch", "stashed"];
+        assert_eq!(show(false), [&front[..], &["stashed 1"]].concat());
+        let stashed = ["stashed 1", "mac:app stashed-branch", "stashed"];
         assert_eq!(show(true), [&front[..], &stashed].concat());
     }
 }

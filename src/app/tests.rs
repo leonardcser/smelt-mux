@@ -3,6 +3,7 @@ use std::sync::Arc;
 use smelt_pty::Terminal;
 use tokio::sync::mpsc;
 
+use super::keys::Command;
 use super::space::Direction;
 use super::state::Saved;
 use super::*;
@@ -65,7 +66,7 @@ fn items(ids: &[&str]) -> News {
         slug: String::new(),
         // The first letter names the project.
         project: id[..1].into(),
-        cwd: "/".into(),
+        cwd: format!("/{id}"),
         branch: String::new(),
         worktree: String::new(),
         state: State::Idle,
@@ -160,4 +161,54 @@ fn a_directory_opens_as_the_project_it_is_in() {
     app.learn(0, TERMINAL, items(&["a1", "b1"]));
     assert_eq!(show(&app), "a[a1] b[b1]");
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
+}
+
+#[test]
+fn a_directory_shows_what_is_open_there_and_waits_for_its_machine() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));
+    app.open(&key(&app, TERMINAL, "b1"));
+    app.open_place(0, "/a1");
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
+    app.learn(0, TERMINAL, News::Machine(Load::default(), "/home".into()));
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "a1")));
+    let elsewhere = format!("{}:/a2", app.stations[0].machine.name);
+    app.open_place(0, &elsewhere);
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "a2")));
+}
+
+#[test]
+fn the_cursor_opens_the_section_it_moves_into_and_loops() {
+    let mut app = app();
+    for id in ["a3", "a4"] {
+        let agent = key(&app, AGENT, id);
+        app.saved.toggle_stash(&agent);
+    }
+    app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4"]));
+    app.command(&Command::First);
+    // What the list shows, with a mark at the cursor.
+    let show = |app: &App| {
+        let rows = app.rows.iter().enumerate().filter_map(|(at, row)| {
+            let mark = if at == app.cursor { ">" } else { "" };
+            match row {
+                Row::Agent(key) => Some(format!("{mark}{}", key.id)),
+                Row::Section(section, _) => Some(section.label().to_owned()),
+                _ => None,
+            }
+        });
+        rows.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(show(&app), ">a1 a2 stashed");
+    app.command(&Command::Move(-1));
+    assert_eq!(show(&app), "a1 a2 stashed a3 >a4");
+    app.command(&Command::Move(1));
+    assert_eq!(show(&app), ">a1 a2 stashed");
+    app.command(&Command::Move(2));
+    assert_eq!(show(&app), "a1 a2 stashed >a3 a4");
+    app.command(&Command::Stash);
+    assert_eq!(show(&app), "a1 a2 a3 stashed >a4");
+    app.command(&Command::Stash);
+    assert_eq!(show(&app), "a1 a2 >a3 a4");
+    app.command(&Command::Stash);
+    assert_eq!(show(&app), "a1 a2 >a4 stashed");
 }

@@ -26,9 +26,13 @@ const IDLE: Duration = Duration::from_secs(1);
 /// How often to ask what was used since.
 const USAGE: Duration = Duration::from_secs(60);
 
-pub async fn run() -> Result<()> {
+/// Runs the app, and shows the directory `place` in it if there is one.
+pub async fn run(place: Option<String>) -> Result<()> {
     let (tell, mut told) = mpsc::unbounded_channel();
     let mut app = App::new(Config::load()?, Saved::load()?, tell.clone())?;
+    if let Some(place) = place {
+        app.open_place(0, &place);
+    }
     palette::set_terminal(colors::query().colors.palette());
     let mut session = TerminalSession::builder()
         .buffer_capacity(128 * 1024)

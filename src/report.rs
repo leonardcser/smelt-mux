@@ -11,6 +11,7 @@ use sysinfo::{DiskRefreshKind, Disks, System};
 use tokio::io::AsyncReadExt;
 use tokio::time::sleep;
 
+use crate::open::Listener;
 use crate::terminal::{self, Record};
 
 /// How often to look at the terminals.
@@ -19,6 +20,14 @@ const TICK: Duration = Duration::from_millis(250);
 const MEASURE: Duration = Duration::from_secs(2);
 
 /// One line of what `smelt-mux watch` prints.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Line {
+    Report(Report),
+    /// Someone on the machine wants to see a directory.
+    Open(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub version: String,
@@ -53,15 +62,17 @@ pub async fn watch() -> Result<()> {
         load: meter.read(),
         terminals: terminal::list()?,
     };
+    let listener = Listener::new()?;
+    let opened = async {
+        loop {
+            print(&Line::Open(listener.next().await?))?;
+        }
+    };
     let mut told = None;
     let changes = async {
         loop {
             if told.as_ref() != Some(&report) {
-                let mut line = serde_json::to_vec(&report)?;
-                line.push(b'\n');
-                let mut output = std::io::stdout().lock();
-                output.write_all(&line)?;
-                output.flush()?;
+                print(&Line::Report(report.clone()))?;
                 told = Some(report.clone());
             }
             sleep(TICK).await;
@@ -78,8 +89,17 @@ pub async fn watch() -> Result<()> {
     };
     tokio::select! {
         result = changes => result,
+        result = opened => result,
         () = gone => Ok(()),
     }
+}
+
+fn print(line: &Line) -> Result<()> {
+    let mut line = serde_json::to_vec(line)?;
+    line.push(b'\n');
+    let mut output = std::io::stdout().lock();
+    output.write_all(&line)?;
+    Ok(output.flush()?)
 }
 
 struct Meter {

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::machine::Machine;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -52,6 +54,12 @@ impl Default for Find {
 }
 
 impl Config {
+    /// The other machines. The same config works on each of them.
+    pub fn others(&self, here: &Machine) -> impl Iterator<Item = Machine> {
+        let names = self.machines.iter().filter(|name| **name != here.name);
+        names.map(|name| Machine::over_ssh(name))
+    }
+
     pub fn load() -> Result<Self> {
         let path = path()?;
         let text = match std::fs::read_to_string(&path) {

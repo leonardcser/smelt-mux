@@ -18,6 +18,7 @@ mod usage;
 mod views;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::config::{Config, Find};
 use crate::machine::Machine;
+use crate::places;
 use crate::report::Load;
 use crate::source::{Item, Kind, News, Source, sources};
 
@@ -185,7 +187,8 @@ pub struct App {
     /// The other end of a selection of several rows.
     pub anchor: Option<usize>,
     pub sidebar: Split,
-    open_sections: HashSet<Section>,
+    /// The section that the cursor is in. The others are closed.
+    section: Option<Section>,
     moved: Instant,
     /// Keys go to the preview.
     pub typing: bool,
@@ -208,11 +211,14 @@ pub struct App {
     /// The day of the usage page under the pointer.
     pub hovered: Option<u64>,
     pointer: input::Pointer,
+    hold: input::Hold,
 
     /// Started here, and not told by their source yet.
     fresh: HashSet<Key>,
     /// To show as soon as its source tells what it is.
     opening: Option<Key>,
+    /// A directory to show once its machine answers.
+    awaited: Option<(usize, String)>,
     reviving: HashSet<Key>,
     stopping: HashSet<Key>,
     /// Why some cannot show.
@@ -234,9 +240,7 @@ impl App {
     pub fn new(config: Config, saved: Saved, tell: UnboundedSender<Msg>) -> Result<Self> {
         let keys = Keymap::new(&config)?;
         let here = Machine::here();
-        // The same config works on every machine.
-        let others = config.machines.iter().filter(|name| **name != here.name);
-        let others: Vec<_> = others.map(|name| Machine::over_ssh(name)).collect();
+        let others: Vec<_> = config.others(&here).collect();
         let stations = std::iter::once(here).chain(others);
         let colors = std::iter::once(None).chain(COLORS.into_iter().cycle().map(Some));
         let stations = stations.zip(colors).map(|(machine, color)| Station {
@@ -279,7 +283,7 @@ impl App {
             top: 0,
             anchor: None,
             sidebar: Split::new(Axis::Horizontal, sidebar),
-            open_sections: HashSet::new(),
+            section: None,
             moved: Instant::now(),
             typing: false,
             finder: None,
@@ -294,8 +298,10 @@ impl App {
             hits: HitRegistry::new(),
             hovered: None,
             pointer: input::Pointer::default(),
+            hold: input::Hold::default(),
             fresh: HashSet::new(),
             opening: None,
+            awaited: None,
             reviving: HashSet::new(),
             stopping: HashSet::new(),
             failed: HashMap::new(),
@@ -381,6 +387,14 @@ impl App {
         self.target().filter(|_| gets && self.finder.is_none())
     }
 
+    /// Where an agent or a terminal works.
+    fn cwd(&self, key: &Key) -> Option<&str> {
+        if let Some(item) = self.items.get(key) {
+            return Some(&item.cwd);
+        }
+        Some(&self.panes().find(|pane| pane.key == *key)?.cwd)
+    }
+
     /// The machine and directory of what is selected or in front.
     fn directory(&self) -> Option<(String, String)> {
         let key = self.target().or_else(|| {
@@ -388,12 +402,7 @@ impl App {
             Some(window.focus.clone())
         });
         if let Some(key) = key {
-            let spaces = self.saved.spaces.iter();
-            let mut panes = spaces.flat_map(Space::panes);
-            let cwd = match self.items.get(&key) {
-                Some(item) => item.cwd.clone(),
-                None => panes.find(|pane| pane.key == key)?.cwd.clone(),
-            };
+            let cwd = self.cwd(&key)?.to_owned();
             return Some((key.machine, cwd));
         }
         let here = &self.stations[0].machine;
@@ -409,6 +418,13 @@ impl App {
         let items = match news {
             News::Machine(load, home) => {
                 (station.load, station.home) = (Some(load), home);
+                if let Some((at, path)) = self.awaited.take_if(|(at, _)| *at == machine) {
+                    self.open_directory(at, path);
+                }
+                return;
+            }
+            News::Open(place) => {
+                self.open_place(machine, &place);
                 return;
             }
             News::Lost(error) => {
@@ -455,9 +471,9 @@ impl App {
         }
         for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
             if let Some(item) = told.get(&pane.key)
-                && pane.title != item.title
+                && pane.name != item.name()
             {
-                pane.title.clone_from(&item.title);
+                pane.name = item.name();
                 self.unsaved = true;
             }
         }
@@ -505,7 +521,7 @@ impl App {
         let pane = Pane {
             key: key.clone(),
             cwd: item.cwd.clone(),
-            title: item.title.clone(),
+            name: item.name(),
         };
         let mut spaces = self.saved.spaces.iter();
         let known = spaces.position(|space| space.is(&key.machine, &item.project));
@@ -548,7 +564,7 @@ impl App {
         let pane = Pane {
             key: key.clone(),
             cwd,
-            title: String::new(),
+            name: String::new(),
         };
         let placed = match spot {
             Spot::Beside(beside, direction) => self.place_beside(&beside, direction, pane),
@@ -632,41 +648,59 @@ impl App {
         }
     }
 
+    /// The rows of the list, with the sections that are open.
+    fn list_rows(&self, is_open: impl Fn(Section) -> bool) -> Vec<Row> {
+        let machines = self.machine_names();
+        match self.tab {
+            Tab::Agents => {
+                let status = |key: &Key, item: &Item| self.saved.status(key, item);
+                rows::agents(self.agents(), &machines, status, is_open)
+            }
+            Tab::Projects => rows::spaces(&self.saved.spaces, &machines),
+            Tab::Usage => Vec::new(),
+        }
+    }
+
+    /// The rows that the cursor can go to, also in the closed sections.
+    fn stops(&self) -> Vec<Row> {
+        let mut rows = self.list_rows(|_| true);
+        rows.retain(Row::is_selectable);
+        rows
+    }
+
+    fn section_of(&self, row: &Row) -> Option<Section> {
+        let Row::Agent(key) = row else { return None };
+        Section::of(self.saved.status(key, self.items.get(key)?))
+    }
+
+    /// Puts the cursor on a row, and opens only the section it is in.
+    fn rest_on(&mut self, row: Option<&Row>) {
+        self.section = row.and_then(|row| self.section_of(row));
+        self.rows = self.list_rows(|section| Some(section) == self.section);
+        let at = self.rows.iter().position(|it| Some(it) == row);
+        self.cursor = at.unwrap_or(0);
+    }
+
     /// Makes the rows again, and keeps what is selected.
     pub fn refresh(&mut self) {
         let selected = self.rows.get(self.cursor).cloned();
-        let machines = self.machine_names();
-        self.rows = match self.tab {
-            Tab::Agents => rows::agents(
-                self.agents(),
-                &machines,
-                |key, item| self.saved.status(key, item),
-                |section| self.open_sections.contains(&section),
-            ),
-            Tab::Projects => rows::spaces(&self.saved.spaces, &machines),
-            Tab::Usage => Vec::new(),
-        };
-        let same = |row: &Row| match (row, &selected) {
-            (Row::Section(a, _), Some(Row::Section(b, _))) => a == b,
-            (row, Some(selected)) => row == selected,
-            _ => false,
-        };
-        let kept = self.rows.iter().position(same);
+        let stops = self.stops();
+        let kept = selected.filter(|row| stops.contains(row));
         if kept.is_none() {
             self.typing = false;
             self.anchor = None;
+            self.rows = self.list_rows(|section| Some(section) == self.section);
         }
-        self.cursor = kept.unwrap_or(self.cursor);
-        self.settle_cursor();
+        let row = kept.or_else(|| self.nearest_row());
+        self.rest_on(row.as_ref().or(stops.first()));
         self.offer_places();
     }
 
-    /// Puts the cursor on a row that can be selected.
-    fn settle_cursor(&mut self) {
-        let can = |&at: &usize| self.rows.get(at).is_some_and(Row::is_selectable);
-        let from = self.cursor.min(self.rows.len());
-        let next = (from..self.rows.len()).find(can);
-        self.cursor = next.or_else(|| (0..from).rev().find(can)).unwrap_or(0);
+    /// The row to select at the cursor, or else the closest one.
+    fn nearest_row(&self) -> Option<Row> {
+        let (above, below) = self.rows.split_at(self.cursor.min(self.rows.len()));
+        let mut near = below.iter().chain(above.iter().rev());
+        near.find(|row| row.is_selectable()).cloned()
     }
 }
 
@@ -682,7 +716,8 @@ impl App {
         self.anchor = None;
         self.refresh();
         if let Some(front) = front {
-            let keys = self.rows.iter().map(|row| match row {
+            let stops = self.stops();
+            let keys = stops.iter().map(|row| match row {
                 Row::Space(_) => None,
                 row => self.row_key(row),
             });
@@ -698,8 +733,8 @@ impl App {
                     .is_some_and(|((key, item), space)| space.is(&key.machine, &item.project))
             };
             let row = keys.iter().position(is_front);
-            if let Some(row) = row.or_else(|| keys.iter().position(is_near)) {
-                self.cursor = row;
+            if let Some(at) = row.or_else(|| keys.iter().position(is_near)) {
+                self.rest_on(Some(&stops[at]));
             }
         }
         // It is already in view, so its preview needs no rest.
@@ -716,9 +751,9 @@ impl App {
         }
     }
 
-    fn select_row(&mut self, row: usize) {
-        if row != self.cursor {
-            self.cursor = row;
+    fn select(&mut self, row: &Row) {
+        if self.rows.get(self.cursor) != Some(row) {
+            self.rest_on(Some(row));
             self.typing = false;
             self.moved = Instant::now();
         }
@@ -747,6 +782,58 @@ impl App {
             space.windows[window].focus = key.clone();
         }
         self.go(at);
+    }
+
+    /// Opens a directory, or `machine:dir`, as the machine `from` calls it.
+    pub fn open_place(&mut self, from: usize, place: &str) {
+        let (at, path) = self.locate(from, place);
+        match path.starts_with(['~', '/']) {
+            true => self.open_directory(at, path.to_owned()),
+            false => self.message = Some(format!("cannot open {place}")),
+        }
+    }
+
+    /// The machine that `place` names, or else `from`, and the path there.
+    fn locate<'a>(&self, from: usize, place: &'a str) -> (usize, &'a str) {
+        let named = place.split_once(':').and_then(|(name, path)| {
+            let mut stations = self.stations.iter();
+            Some((stations.position(|at| at.machine.name == name)?, path))
+        });
+        named.unwrap_or((from, place))
+    }
+
+    /// Shows what an open project has in a directory, or a new terminal there.
+    fn open_directory(&mut self, at: usize, path: String) {
+        self.message = None;
+        let station = &self.stations[at];
+        let name = station.machine.name.clone();
+        if station.home.is_empty() {
+            self.message = Some(format!("waiting for {name}"));
+            self.awaited = Some((at, path));
+            return;
+        }
+        let path = places::expand(&path, station.home.as_ref());
+        match self.pane_in(&name, &path) {
+            Some(key) => self.open(&key),
+            None => {
+                let path = path.display().to_string();
+                self.start(Kind::Terminal, &name, path, Spot::Own);
+            }
+        }
+    }
+
+    /// What an open project has in a directory, the one used last first.
+    fn pane_in(&self, machine: &str, path: &Path) -> Option<Key> {
+        let spaces = self.saved.spaces.iter().rev();
+        let mut panes = spaces.flat_map(|space| {
+            let focus = space.window().map(|window| &window.focus);
+            focus.into_iter().chain(space.panes().map(|pane| &pane.key))
+        });
+        let is_there = |key: &&Key| {
+            let cwd = self.cwd(key).map(Path::new);
+            key.machine == machine && cwd == Some(path)
+        };
+        panes.find(is_there).cloned()
     }
 
     /// Starts something of `kind` in a directory.
@@ -879,16 +966,10 @@ impl App {
     /// Asks a machine for its directories.
     fn look_around(&self, at: usize) {
         let machine = self.stations[at].machine.clone();
-        let mut args = vec!["places".to_owned(), format!("--depth={}", self.find.depth)];
-        args.extend(self.find.roots.iter().map(|root| format!("--root={root}")));
-        args.extend(self.find.hidden.then(|| "--hidden".to_owned()));
-        let tell = self.tell.clone();
+        let (find, tell) = (self.find.clone(), self.tell.clone());
         tokio::spawn(async move {
-            let args: Vec<_> = args.iter().map(String::as_str).collect();
-            if let Ok(printed) = machine.ask(&args).await {
-                // A login shell may print something first.
-                let places = printed.lines().filter(|line| line.starts_with(['~', '/']));
-                let _ = tell.send(Msg::Places(at, places.map(str::to_owned).collect()));
+            if let Ok(places) = places::of(&machine, &find).await {
+                let _ = tell.send(Msg::Places(at, places));
             }
         });
     }
@@ -961,18 +1042,18 @@ impl App {
             }
             Place::Directory { machine, path } => {
                 self.leave_finder();
-                self.start(Kind::Terminal, &machine, path, Spot::Own);
+                let mut stations = self.stations.iter();
+                if let Some(at) = stations.position(|at| at.machine.name == machine) {
+                    self.open_directory(at, path);
+                }
             }
         }
     }
 
     fn typed_place(&self, query: &str) -> Option<Place> {
-        let (machine, path) = match query.split_once(':') {
-            Some((machine, path)) => (self.station(machine)?, path),
-            None => (&self.stations[0], query),
-        };
+        let (at, path) = self.locate(0, query);
         path.starts_with(['~', '/']).then(|| Place::Directory {
-            machine: machine.machine.name.clone(),
+            machine: self.stations[at].machine.name.clone(),
             path: path.to_owned(),
         })
     }
@@ -1006,7 +1087,8 @@ impl App {
     pub fn settle(&mut self) -> Option<Duration> {
         let (visible, focus) = self.in_view();
         let mut wait = None;
-        let rest = REST.saturating_sub(self.moved.elapsed());
+        let rest = REST.max(self.hold.pause());
+        let rest = rest.saturating_sub(self.moved.elapsed());
         for key in &visible {
             if self.screen == Screen::List && self.views.get(key).is_none() && !rest.is_zero() {
                 wait = Some(rest);

@@ -9,7 +9,7 @@ use tokio::time::sleep;
 
 use super::{Events, Item, Kind, Later, News, Source, State};
 use crate::machine::Machine;
-use crate::report::Report;
+use crate::report::Line;
 use crate::terminal::Record;
 
 /// How long to wait before asking a machine again that did not answer.
@@ -93,13 +93,15 @@ impl Terminals {
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             // A login shell may print something first.
-            let Ok(report) = serde_json::from_str::<Report>(&line) else {
-                continue;
-            };
-            tell(News::Machine(report.load, report.home));
-            tell(News::Items(
-                report.terminals.into_iter().map(item).collect(),
-            ));
+            match serde_json::from_str(&line) {
+                Ok(Line::Report(report)) => {
+                    tell(News::Machine(report.load, report.home));
+                    let terminals = report.terminals.into_iter();
+                    tell(News::Items(terminals.map(item).collect()));
+                }
+                Ok(Line::Open(place)) => tell(News::Open(place)),
+                Err(_) => {}
+            }
         }
         let mut printed = String::new();
         let errors = child.stderr.take().expect("piped");

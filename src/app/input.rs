@@ -27,6 +27,45 @@ const STEP: i32 = 5;
 /// How many rows one wheel step scrolls.
 const WHEEL: i32 = 3;
 
+/// Keys that come faster than this are one key that is held.
+const HELD: Duration = Duration::from_millis(110);
+/// How many rows a second a held key moves at least. Many terminals repeat a
+/// key only ten times a second.
+const SPEED: f32 = 50.0;
+
+/// A key that moves the cursor and is held.
+#[derive(Default)]
+pub struct Hold {
+    /// The step, when it came last, and how often in a row.
+    last: Option<(i32, Instant, u8)>,
+}
+
+impl Hold {
+    /// How far a `step` goes that comes `now`.
+    fn step(&mut self, step: i32, now: Instant) -> i32 {
+        let held = self.last.filter(|(last, ..)| *last == step);
+        let held = held.map(|(_, at, count)| (now - at, count));
+        let held = held.filter(|(gap, _)| *gap < HELD);
+        let count = held.map_or(0, |(_, count)| count.saturating_add(1));
+        self.last = Some((step, now, count));
+        match held {
+            // A few may be fast fingers.
+            Some((gap, _)) if count > 4 => {
+                step * (gap.as_secs_f32() * SPEED).round().max(1.0) as i32
+            }
+            _ => step,
+        }
+    }
+
+    /// How long to wait for the next one.
+    pub fn pause(&self) -> Duration {
+        match self.last {
+            Some((_, _, 1..)) => HELD,
+            _ => Duration::ZERO,
+        }
+    }
+}
+
 /// What the mouse is doing.
 #[derive(Default)]
 pub struct Pointer {
@@ -385,10 +424,13 @@ impl App {
                 .map_or(0, |at| at.height),
         );
         match command {
-            Command::Move(step) => self.step(*step),
-            Command::HalfPage(down) => self.step(if *down { page / 2 } else { -page / 2 }),
-            Command::First => self.step(i32::MIN),
-            Command::Last => self.step(i32::MAX),
+            Command::Move(step) => {
+                let by = self.hold.step(*step, Instant::now());
+                self.step(by, true);
+            }
+            Command::HalfPage(down) => self.step(if *down { page / 2 } else { -page / 2 }, false),
+            Command::First => self.step(i32::MIN, false),
+            Command::Last => self.step(i32::MAX, false),
             Command::MoveGroup(forward) => self.step_group(*forward),
             Command::SwitchView => self.show_list(self.tab.next()),
             Command::Open => self.open_row(),
@@ -412,7 +454,6 @@ impl App {
                 self.unsaved = true;
                 self.refresh();
             }
-            Command::Collapse => self.collapse(),
             Command::CopyPath => {
                 if let Some((_, cwd)) = self.directory() {
                     self.message = Some(format!("copied {cwd}"));
@@ -439,60 +480,55 @@ impl App {
         }
     }
 
-    /// Moves the cursor by selectable rows.
-    fn step(&mut self, by: i32) {
-        let rows = self.rows.iter().enumerate();
-        let rows = rows.filter(|(_, row)| row.is_selectable());
-        let rows: Vec<_> = rows.map(|(at, _)| at).collect();
-        let Some(end) = rows.len().checked_sub(1) else {
-            return;
+    /// Moves the cursor by selectable rows, and into the sections. At an end it
+    /// stays there or goes on at the other one.
+    fn step(&mut self, by: i32, loops: bool) {
+        let mut stops = self.stops();
+        if self.anchor.is_some() {
+            // A selection stays in its section.
+            stops.retain(|row| self.section_of(row) == self.section);
+        }
+        let count = stops.len() as i32;
+        let selected = self.rows.get(self.cursor);
+        let at = stops.iter().position(|row| Some(row) == selected);
+        let to = (at.unwrap_or(0) as i32).saturating_add(by);
+        let to = match loops && self.anchor.is_none() {
+            true => to.checked_rem_euclid(count).unwrap_or(0),
+            false => to.clamp(0, (count - 1).max(0)),
         };
-        let at = rows.iter().position(|at| *at == self.cursor).unwrap_or(0);
-        let to = (at as i32).saturating_add(by).clamp(0, end as i32);
-        self.select_row(rows[to as usize]);
+        if let Some(row) = stops.get(to as usize) {
+            self.select(row);
+        }
     }
 
     /// Goes to the first row of the next project, or of the one before.
     fn step_group(&mut self, forward: bool) {
-        let heads = self.rows.iter().enumerate();
+        let rows = self.list_rows(|_| true);
+        let selected = self.rows.get(self.cursor);
+        let from = rows.iter().position(|row| Some(row) == selected);
+        let from = from.unwrap_or(0);
+        let heads = rows.iter().enumerate();
         let heads = heads.filter(|(_, row)| row.is_head());
         // A head that cannot be selected stands for the row below it.
         let mut firsts = heads.map(|(at, row)| at + usize::from(!row.is_selectable()));
         let to = match forward {
-            true => firsts.find(|at| *at > self.cursor),
-            false => firsts.take_while(|at| *at < self.cursor).last(),
+            true => firsts.find(|at| *at > from),
+            false => firsts.take_while(|at| *at < from).last(),
         };
         if let Some(to) = to {
-            self.select_row(to);
+            self.select(&rows[to]);
         }
     }
 
     fn open_row(&mut self) {
         match self.rows.get(self.cursor) {
             Some(Row::Agent(key)) => self.open(&key.clone()),
-            Some(Row::Section(..)) => self.collapse(),
             Some(Row::Space(space)) => self.go(*space),
             Some(&Row::Window(space, window)) => {
                 self.saved.spaces[space].select(window);
                 self.go(space);
             }
             _ => {}
-        }
-    }
-
-    /// Opens a section, or closes the one the cursor is in.
-    fn collapse(&mut self) {
-        let above = self.rows.iter().enumerate().take(self.cursor + 1).rev();
-        let mut sections = above.filter_map(|(at, row)| match row {
-            Row::Section(section, _) => Some((at, *section)),
-            _ => None,
-        });
-        if let Some((at, section)) = sections.next() {
-            if !self.open_sections.remove(&section) {
-                self.open_sections.insert(section);
-            }
-            self.select_row(at);
-            self.refresh();
         }
     }
 
@@ -510,6 +546,13 @@ impl App {
 
     /// Changes what the user thinks of the selected agents.
     fn mark(&mut self, change: impl Fn(&mut super::state::Saved, &Key, &crate::source::Item)) {
+        let current = self.rows.get(self.cursor).cloned();
+        let end = self.anchor.unwrap_or(self.cursor).max(self.cursor);
+        let (above, below) = self.rows.split_at((end + 1).min(self.rows.len()));
+        let above = above.iter().enumerate().rev();
+        let above = above.filter(|(at, _)| !self.is_selected(*at));
+        let mut others = below.iter().chain(above.map(|(_, row)| row));
+        let next = others.find(|row| row.is_selectable()).cloned();
         for row in self.selected_rows() {
             if let Row::Agent(key) = row
                 && let Some(item) = self.items.get(&key)
@@ -519,8 +562,12 @@ impl App {
         }
         self.anchor = None;
         self.unsaved = true;
-        // The cursor stays where it is when its agent goes elsewhere.
-        self.rows.clear();
+        // The cursor stays in its section when the agent leaves it.
+        if current.is_some_and(|row| self.section_of(&row) != self.section)
+            && let Some(next) = next
+        {
+            self.select(&next);
+        }
         self.refresh();
     }
 
@@ -572,12 +619,8 @@ impl App {
         };
         if self.screen == Screen::Front {
             self.open(&next);
-        } else if let Some(row) = self
-            .rows
-            .iter()
-            .position(|row| *row == Row::Agent(next.clone()))
-        {
-            self.select_row(row);
+        } else {
+            self.select(&Row::Agent(next));
         }
     }
 }
@@ -840,7 +883,7 @@ impl App {
                 }
             }
             Hit::Pane(key) => self.pane_mouse(key, event),
-            Hit::Row(_) if wheel != 0 => self.step(wheel),
+            Hit::Row(_) if wheel != 0 => self.step(wheel, false),
             Hit::Found(_) if wheel != 0 => {
                 if let Some(finder) = &mut self.finder {
                     finder.step(wheel < 0);
@@ -867,9 +910,17 @@ impl App {
                 let again = row == self.cursor && !self.typing;
                 self.typing = false;
                 self.anchor = None;
-                self.select_row(row);
-                if again || matches!(self.rows.get(row), Some(Row::Section(..))) {
-                    self.open_row();
+                match self.rows.get(row).cloned() {
+                    _ if again => self.open_row(),
+                    Some(Row::Section(section, _)) => {
+                        let mut stops = self.stops().into_iter();
+                        let first = stops.find(|row| self.section_of(row) == Some(section));
+                        if let Some(first) = first {
+                            self.select(&first);
+                        }
+                    }
+                    Some(row) => self.select(&row),
+                    None => {}
                 }
             }
         }
@@ -996,6 +1047,20 @@ fn local(event: MouseEvent, rect: Rect) -> MouseEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_is_fast_however_slowly_it_repeats() {
+        let rows = |gap: u64, count: u32| -> i32 {
+            let (mut hold, start) = (Hold::default(), Instant::now());
+            let gap = Duration::from_millis(gap);
+            (0..count).map(|at| hold.step(1, start + gap * at)).sum()
+        };
+        // For a second each.
+        assert_eq!(rows(200, 5), 5);
+        assert_eq!(rows(90, 11), 5 + 6 * 5);
+        assert_eq!(rows(30, 33), 5 + 28 * 2);
+        assert_eq!(rows(10, 100), 100);
+    }
 
     #[test]
     fn the_last_link_is_found_without_punctuation() {

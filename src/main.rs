@@ -3,6 +3,7 @@
 mod app;
 mod config;
 mod machine;
+mod open;
 mod places;
 mod report;
 mod source;
@@ -21,18 +22,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show a directory in smelt-mux
+    Open {
+        /// A directory here, or `machine:dir`
+        #[arg(default_value = ".")]
+        place: String,
+    },
     /// Use terminals that keep running
     #[command(subcommand)]
     Terminal(Terminal),
     /// Print how busy this machine is and its terminals, as JSON lines
     Watch,
-    /// Print the directories that the finder offers
+    /// Print the directories that the finder offers, on all machines
     Places {
+        /// Only the ones under this directory, on this machine
         #[arg(long)]
         root: Vec<String>,
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = 4, requires = "root")]
         depth: usize,
-        #[arg(long)]
+        #[arg(long, requires = "root")]
         hidden: bool,
     },
 }
@@ -74,8 +82,12 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        None => app::run().await?,
+        None => app::run(None).await?,
+        Some(Command::Open { place }) => open::open(&place).await?,
         Some(Command::Watch) => report::watch().await?,
+        Some(Command::Places { root, .. }) if root.is_empty() => {
+            places::print_all(&config::Config::load()?).await?;
+        }
         Some(Command::Places {
             root: roots,
             depth,

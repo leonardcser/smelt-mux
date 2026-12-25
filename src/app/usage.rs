@@ -68,8 +68,14 @@ fn today() -> u64 {
     now_ms() / DAY_MS
 }
 
+/// What was read and written anew, without the cached input, like smelt counts.
 pub fn tokens(total: &UsageTotal) -> u64 {
     total.prompt_tokens + total.completion_tokens
+}
+
+/// All that the models were given, cached or not.
+pub fn input(total: &UsageTotal) -> u64 {
+    total.prompt_tokens + total.cache_read_tokens + total.cache_write_tokens
 }
 
 impl Usage {

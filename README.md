@@ -18,6 +18,11 @@ cargo install --locked --branch smelt-mux \
 cargo install --path . --locked
 ```
 
+`command -v smelt` must name the one in `~/.cargo/bin`. An older one, such as
+`~/.local/bin/smelt`, may come first in your `PATH` and cannot do what smelt-mux
+needs. Remove it, or put `~/.cargo/bin` first. Check the other machines too, with
+`ssh dev 'command -v smelt'`.
+
 Name your other machines in `~/.config/smelt-mux/config.toml`, and run
 `smelt-mux`:
 
@@ -57,6 +62,28 @@ what may follow, or `C-a ?` for all of them.
 In the list, `enter` opens an agent, `i` types in its preview and `C-g` goes
 back. `space space` marks it read, `s` stashes it, `w` parks it until it is
 done, `dd` stops it and `u` brings it back. The mouse works everywhere.
+
+The parked and the stashed ones are at the end of the list. Their section opens
+when you move into it and closes when you leave. After the last one comes the
+first again, and a held `j` or `k` is fast.
+
+## From a shell
+
+`smelt-mux open` shows a directory in the app that runs, or starts the app with
+it. It shows what you have open there, or else a new terminal:
+
+```sh
+smelt-mux open ~/dev/website
+smelt-mux open dev:~/dev/trainer
+```
+
+It works in a shell on any of your machines while the app is connected.
+`smelt-mux places` prints the directories that the finder offers, on all
+machines, so this picks one with `fzf`:
+
+```sh
+smelt-mux open "$(smelt-mux places | fzf --scheme=path --tiebreak=index)"
+```
 
 ## Usage
 
