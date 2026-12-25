@@ -107,7 +107,7 @@ impl Painter<'_> {
                 let text = format!("{when:<0$}", axis.moment(0).len());
                 let mut col = slice.put_str(col, row, &text, fg(QUIET)) + 2;
                 let known = within(&station.past, axis.range());
-                for (name, value) in measure.sums(known) {
+                for (name, value) in measure.sums(known, station.load) {
                     col = slice.put_str(col, row, &format!("{name} "), fg(DIM));
                     col = slice.put_str(col, row, &format!("{value}%"), fg(QUIET)) + 2;
                 }
@@ -289,12 +289,12 @@ impl Measure {
         (self.of)(&load?)
     }
 
-    /// The mean and the most.
-    fn sums(&self, samples: &[Sample]) -> Vec<(&'static str, u64)> {
+    /// The mean and the most. A sample is a mean itself, so `now` may be more.
+    fn sums(&self, samples: &[Sample], now: Option<Load>) -> Vec<(&'static str, u64)> {
         let values = || samples.iter().filter_map(|sample| (self.of)(&sample.load));
         let sum: u64 = values().map(u64::from).sum();
         let mean = sum.checked_div(values().count() as u64);
-        let most = values().max().map(u64::from);
+        let most = values().chain(self.used(now)).max().map(u64::from);
         let named = [("avg", mean), ("peak", most)];
         named
             .into_iter()
