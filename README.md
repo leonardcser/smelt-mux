@@ -66,6 +66,12 @@ A new agent takes what you type at once, while its session still starts. If that
 fails, your text stays and `enter` tries again. For this, smelt-mux keeps one
 more `smelt` running for every machine it is connected to.
 
+A new terminal is ready at once too. When you stay somewhere for half a second,
+a shell loads your config in that directory, and the next terminal there gets
+it. There is one for each machine. It is in no list and ends with the app. Such
+a shell read your config before you opened it, so for a change of the config to
+show, open a second one.
+
 Closing asks first when something still runs there: a terminal ends with its
 pane, and an agent runs on. `y` closes it, any other key does not.
 
@@ -216,7 +222,7 @@ a `ControlPath` for the machine, that one is used instead.
 
 The 30 agents and terminals you looked at last stay connected, so going back to
 one is instant. An SSH server usually lets 10 programs share a connection. Each
-of the 30 is one, and one more waits for the next terminal. Any beyond the limit
+of the 30 is one, and two more wait for the next terminal. Any beyond the limit
 work too, but they open slower, since each logs in by itself. To raise it, set
 `MaxSessions 100` in `/etc/ssh/sshd_config` on the machine and reload its SSH
 server.

@@ -786,7 +786,7 @@ impl App {
         }
         let mut panes = window.panes.all().into_iter();
         let known = panes.find(|pane| pane.key == window.focus && !pane.name.is_empty());
-        known.map_or_else(|| "starting".into(), |pane| pane.name.clone())
+        known.map_or_else(|| window.focus.source.clone(), |pane| pane.name.clone())
     }
 
     /// Writes the name of a project, with its machine if that is another one.

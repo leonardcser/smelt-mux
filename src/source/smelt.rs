@@ -48,6 +48,10 @@ impl Source for Smelt {
         Kind::Agent
     }
 
+    fn unnamed(&self) -> &'static str {
+        NEW
+    }
+
     fn watch(&self, tell: Box<dyn Fn(News) + Send + Sync>) -> Later<'_, ()> {
         Box::pin(async move {
             let mut watch = self.machine.host.watch();
@@ -83,7 +87,7 @@ impl Source for Smelt {
         Ok(self.preview("--resume", id, events))
     }
 
-    fn prepare(&self, (width, height): Size, events: Events) {
+    fn prepare(&self, (width, height): Size, _: Option<&str>, events: Events) {
         let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
         let waits =
             |spare: &Spare| spare.plan.terminal.is_running() || spare.since.elapsed() < REPLACE;
@@ -119,11 +123,7 @@ impl Source for Smelt {
         };
         Box::pin(async move {
             let id = self.run(start).await?;
-            Ok(New {
-                id,
-                name: NEW.into(),
-                terminal: None,
-            })
+            Ok(New { id, terminal: None })
         })
     }
 
@@ -208,7 +208,6 @@ impl Smelt {
             terminal: self.preview("--session-id", &id, events),
             id,
             key,
-            name: NEW.into(),
         }
     }
 

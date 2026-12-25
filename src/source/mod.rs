@@ -14,6 +14,7 @@ use crate::history::Sample;
 use crate::load::Load;
 use crate::machine::Machine;
 use crate::report::Builds;
+pub use crate::terminal::Size;
 
 pub use self::smelt::Smelt;
 pub use self::terminals::Terminals;
@@ -21,14 +22,9 @@ pub use self::terminals::Terminals;
 pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type Events = Box<dyn Fn(Event) + Send + Sync>;
 
-/// Columns and rows.
-pub type Size = (u16, u16);
-
 /// Something that just started.
 pub struct New {
     pub id: String,
-    /// What to call it until the source tells, if that is known.
-    pub name: String,
     /// Shows it, if starting it already led there.
     pub terminal: Option<Terminal>,
 }
@@ -39,7 +35,6 @@ pub struct Plan {
     pub id: String,
     /// What to start it by.
     pub key: String,
-    pub name: String,
     /// Shows it. What is typed there arrives once it runs.
     pub terminal: Terminal,
 }
@@ -50,6 +45,9 @@ pub trait Source: Send + Sync {
 
     fn kind(&self) -> Kind;
 
+    /// What a new one is called until it has a name.
+    fn unnamed(&self) -> &'static str;
+
     /// Tells what runs, now and after every change, for ever.
     fn watch(&self, tell: Box<dyn Fn(News) + Send + Sync>) -> Later<'_, ()>;
 
@@ -58,8 +56,9 @@ pub trait Source: Send + Sync {
     fn show(&self, id: &str, events: Events) -> Result<Terminal, String>;
 
     /// Lets a program wait that shows the next one in `size`, so that one shows
-    /// at once. Does nothing if one waits already.
-    fn prepare(&self, _size: Size, _events: Events) {}
+    /// at once. It is likely to start in `cwd`, if that is known. Does nothing if
+    /// one waits already.
+    fn prepare(&self, size: Size, cwd: Option<&str>, events: Events);
 
     /// One to start, if the source can show it before that.
     fn plan(&self, _events: Events) -> Option<Plan> {

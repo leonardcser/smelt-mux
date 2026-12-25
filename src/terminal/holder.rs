@@ -7,13 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use smelt_pty::{Command, Event, Exit, Terminal};
 use smelt_worktree::Placer;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::{Files, Record, Start};
+use super::{Files, Record, Size, Start};
 
 /// The size until someone shows it, if whoever starts it knows none.
 const SIZE: (u16, u16) = (120, 32);
@@ -22,6 +23,9 @@ const FAREWELL: Duration = Duration::from_secs(2);
 
 /// Runs the terminal `id` until its program ends. A program that is no shell
 /// leaves its last screen until someone stops the terminal.
+///
+/// Nobody else knows of it until whoever started it [keeps](super::Fresh::keep)
+/// it. If they never do, it ends with them.
 pub async fn run(id: String, start: Start) -> Result<()> {
     let files = Files::of(&id)?;
     let lock = File::create(&files.lock)?;
@@ -36,7 +40,7 @@ pub async fn run(id: String, start: Start) -> Result<()> {
         title: String::new(),
         command: start.command,
         program: String::new(),
-        created_at_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
+        created_at_ms: 0,
         exit: None,
         id,
     };
@@ -53,12 +57,29 @@ pub async fn run(id: String, start: Start) -> Result<()> {
         _ => SIZE,
     };
     terminal.resize(columns, rows);
-    files.write(&record)?;
 
+    let mut keeper = std::pin::pin!(kept());
+    let mut is_kept = false;
     let mut clients = JoinSet::new();
     let mut stopping = false;
     loop {
         tokio::select! {
+            kept = &mut keeper, if !is_kept && !stopping => {
+                if let Some(size) = kept {
+                    is_kept = true;
+                    if let Some((columns, rows)) = size {
+                        terminal.resize(columns, rows);
+                    }
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+                    record.created_at_ms = now.as_millis() as u64;
+                    files.write(&record)?;
+                } else if terminal.is_running() {
+                    stopping = true;
+                    terminal.stop();
+                } else {
+                    break;
+                }
+            }
             client = listener.accept() => {
                 let terminal = Arc::clone(&terminal);
                 let (stream, _) = client?;
@@ -68,14 +89,18 @@ pub async fn run(id: String, start: Start) -> Result<()> {
             Some(event) = events.recv() => match event {
                 Event::Title => {
                     record.title = terminal.title();
-                    files.write(&record)?;
+                    if is_kept {
+                        files.write(&record)?;
+                    }
                 }
                 Event::Exited => {
                     if stopping || record.command.is_empty() {
                         break;
                     }
                     record.exit = terminal.exit().map(describe);
-                    files.write(&record)?;
+                    if is_kept {
+                        files.write(&record)?;
+                    }
                 }
                 _ => {}
             },
@@ -92,6 +117,15 @@ pub async fn run(id: String, start: Start) -> Result<()> {
     let leave = async { while clients.join_next().await.is_some() {} };
     let _ = timeout(FAREWELL, leave).await;
     Ok(())
+}
+
+/// Waits for the word to keep the terminal, which may come with a size. Nothing
+/// when whoever could say it is gone.
+async fn kept() -> Option<Option<Size>> {
+    let mut line = String::new();
+    let mut input = BufReader::new(tokio::io::stdin());
+    input.read_line(&mut line).await.ok()?;
+    serde_json::from_str(&line).ok()
 }
 
 fn program(record: &Record) -> Command {

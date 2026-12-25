@@ -2,6 +2,7 @@
 //! its own until its source knows it.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::Event;
 
@@ -24,6 +25,7 @@ pub struct Beginning {
     checkout: Checkout,
     /// Of its plan, if it has one.
     key: Option<String>,
+    since: Instant,
 }
 
 /// Where something that starts shows.
@@ -57,6 +59,7 @@ impl App {
             return;
         };
         let source = feed.source.name().to_owned();
+        let name = feed.source.unnamed().to_owned();
         let plan = feed.source.plan(Box::new(self.events()));
         self.started_count += 1;
         let key = Key {
@@ -67,12 +70,12 @@ impl App {
                 None => format!("{STARTING}{}", self.started_count),
             },
         };
-        let name = plan.as_ref().map(|plan| plan.name.clone());
-        self.place_new(&key, &cwd, name.unwrap_or_default(), spot);
+        self.place_new(&key, &cwd, name, spot);
         let beginning = Beginning {
             cwd,
             checkout,
             key: plan.as_ref().map(|plan| plan.key.clone()),
+            since: Instant::now(),
         };
         if let Some(plan) = plan {
             self.views.insert(key.clone(), plan.terminal);
@@ -97,6 +100,7 @@ impl App {
             cwd,
             checkout,
             key: planned,
+            ..
         } = beginning;
         let launch = move |size| {
             tokio::spawn(async move {
@@ -114,13 +118,21 @@ impl App {
         self.launches.insert(named, Box::new(launch));
     }
 
+    /// How long it takes already to start one that shows nothing until then.
+    pub fn starts_for(&self, key: &Key) -> Option<Duration> {
+        let beginning = self.starting.get(key)?;
+        let shows = self.views.get(key).is_some();
+        (!shows).then(|| beginning.since.elapsed())
+    }
+
     /// Starts again what failed to. False when nothing did.
     pub fn begin_again(&mut self, key: &Key) -> bool {
         let Some(beginning) = self.unstarted.remove(key) else {
             return false;
         };
         self.failed.remove(key);
-        self.begin(key, beginning);
+        let since = Instant::now();
+        self.begin(key, Beginning { since, ..beginning });
         true
     }
 
@@ -197,7 +209,7 @@ impl App {
                 self.message = Some(format!("{}: {error}", key.machine));
                 self.drop_pane(key);
             }
-            Ok((New { id, name, terminal }, cwd)) => {
+            Ok((New { id, terminal }, cwd)) => {
                 let new = Key { id, ..key.clone() };
                 if !self.items.contains_key(&new) {
                     self.fresh.insert(new.clone());
@@ -210,7 +222,6 @@ impl App {
                     for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
                         if pane.key == new {
                             pane.cwd.clone_from(&cwd);
-                            pane.name.clone_from(&name);
                         }
                     }
                     if guessed {

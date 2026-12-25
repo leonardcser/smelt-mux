@@ -71,7 +71,14 @@ enum Terminal {
     /// Start or find one as the first line of standard input asks, and talk to
     /// it from then on, for a program that shows it
     #[command(hide = true)]
-    Attach,
+    Attach {
+        /// Where to have a shell ready
+        #[arg(long)]
+        shell: Option<PathBuf>,
+        /// Its columns and rows
+        #[arg(long, num_args = 2, requires = "shell")]
+        size: Option<Vec<u16>>,
+    },
     #[command(hide = true)]
     Run {
         id: String,
@@ -120,7 +127,14 @@ async fn run(cli: Cli) -> Result<()> {
             Terminal::List => println!("{}", serde_json::to_string_pretty(&terminal::list()?)?),
             Terminal::Text { id } => println!("{}", terminal::text(&id).await?),
             Terminal::Stop { id } => terminal::stop(&id).await?,
-            Terminal::Attach => terminal::attach().await?,
+            Terminal::Attach { shell, size } => {
+                let shell = shell.map(|cwd| terminal::Start {
+                    cwd: Some(cwd),
+                    size,
+                    ..terminal::Start::default()
+                });
+                terminal::attach(shell).await?;
+            }
             Terminal::Run { id, start } => terminal::run(id, start).await?,
         },
     }

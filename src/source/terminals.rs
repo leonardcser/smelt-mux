@@ -1,8 +1,9 @@
 //! The terminals of a machine, as the smelt-mux there runs them.
 
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smelt_pty::Terminal;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -16,6 +17,10 @@ use crate::terminal::{Answer, Ask, Record};
 
 /// How long to wait before asking a machine again that did not answer.
 const RETRY: Duration = Duration::from_secs(5);
+
+/// How long to wait before replacing a warm shell that ended while it waited, so
+/// one that cannot run is not started over and over.
+const REPLACE: Duration = Duration::from_secs(10);
 
 /// The name of one that has no other.
 const SHELL: &str = "shell";
@@ -32,6 +37,10 @@ impl Source for Terminals {
 
     fn kind(&self) -> Kind {
         Kind::Terminal
+    }
+
+    fn unnamed(&self) -> &'static str {
+        SHELL
     }
 
     fn watch(&self, tell: Box<dyn Fn(News) + Send + Sync>) -> Later<'_, ()> {
@@ -64,6 +73,12 @@ impl Source for Terminals {
         Ok(Terminal::attach(here, events))
     }
 
+    fn prepare(&self, size: Size, cwd: Option<&str>, _: Events) {
+        if let Some(cwd) = cwd {
+            self.helpers.warm_up(cwd, size);
+        }
+    }
+
     fn start(
         &self,
         _key: Option<String>,
@@ -75,11 +90,7 @@ impl Source for Terminals {
         Box::pin(async move {
             let (id, stream) = self.helpers.ask(&ask).await?;
             let terminal = Some(Terminal::attach(stream, events));
-            Ok(New {
-                id,
-                name: SHELL.into(),
-                terminal,
-            })
+            Ok(New { id, terminal })
         })
     }
 
@@ -100,6 +111,7 @@ impl Terminals {
         let helpers = Helpers {
             machine: machine.clone(),
             spare: Arc::default(),
+            warm: Arc::default(),
         };
         Self { machine, helpers }
     }
@@ -140,11 +152,20 @@ impl Terminals {
 }
 
 /// The processes on the machine that each talk to one terminal. One more waits
-/// there for the next, so that one opens without a new connection.
+/// there for the next, so that one opens without a new connection. Another has a
+/// new shell ready.
 #[derive(Clone)]
 struct Helpers {
     machine: Machine,
     spare: Arc<Mutex<Option<Helper>>>,
+    warm: Arc<Mutex<Option<Warm>>>,
+}
+
+/// One with a shell that has loaded the config of the user in `cwd`.
+struct Warm {
+    cwd: PathBuf,
+    since: Instant,
+    helper: Helper,
 }
 
 struct Helper {
@@ -162,12 +183,48 @@ impl Helpers {
     fn prepare(&self) {
         let mut spare = self.spare();
         if !spare.as_mut().is_some_and(Helper::runs) {
-            *spare = Helper::spawn(&self.machine).ok();
+            *spare = Helper::spawn(&self.machine, &[]).ok();
         }
+    }
+
+    fn warm(&self) -> MutexGuard<'_, Option<Warm>> {
+        self.warm.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has a shell ready in `cwd`, and in no other directory.
+    fn warm_up(&self, cwd: &str, (columns, rows): Size) {
+        let mut warm = self.warm();
+        let is_ready = |warm: &mut Warm| {
+            let is_recent = warm.since.elapsed() < REPLACE;
+            warm.cwd == Path::new(cwd) && (is_recent || warm.helper.runs())
+        };
+        if warm.as_mut().is_some_and(is_ready) {
+            return;
+        }
+        let (columns, rows) = (columns.to_string(), rows.to_string());
+        let shell = ["--shell", cwd, "--size", &columns, &rows];
+        let helper = Helper::spawn(&self.machine, &shell);
+        *warm = helper.ok().map(|helper| Warm {
+            cwd: cwd.into(),
+            since: Instant::now(),
+            helper,
+        });
     }
 
     fn dismiss(&self) {
         *self.spare() = None;
+        *self.warm() = None;
+    }
+
+    /// The best one for `ask` that waits.
+    fn take(&self, ask: &Ask) -> Option<Helper> {
+        let warm = match ask {
+            Ask::Start(cwd, _) => self.warm().take_if(|warm| warm.cwd == *cwd),
+            Ask::Attach(_) => None,
+        };
+        let warm = warm.map(|warm| warm.helper);
+        let ready = warm.and_then(|mut helper| helper.runs().then_some(helper));
+        ready.or_else(|| self.spare().take_if(Helper::runs))
     }
 
     /// The ID of the terminal, and the stream it talks over.
@@ -175,10 +232,9 @@ impl Helpers {
         &self,
         ask: &Ask,
     ) -> Result<(String, impl AsyncRead + AsyncWrite + Unpin + Send + use<>), String> {
-        let mut spare = self.spare().take();
-        let mut helper = match spare.take_if(|spare| spare.runs()) {
-            Some(spare) => spare,
-            None => Helper::spawn(&self.machine)?,
+        let mut helper = match self.take(ask) {
+            Some(helper) => helper,
+            None => Helper::spawn(&self.machine, &[])?,
         };
         let id = helper.ask(ask).await?;
         self.prepare();
@@ -194,8 +250,8 @@ impl Helpers {
 }
 
 impl Helper {
-    fn spawn(machine: &Machine) -> Result<Self, String> {
-        let mut command = machine.command(&["terminal", "attach"])?;
+    fn spawn(machine: &Machine, options: &[&str]) -> Result<Self, String> {
+        let mut command = machine.command(&[&["terminal", "attach"], options].concat())?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

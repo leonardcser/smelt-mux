@@ -60,6 +60,11 @@ pub use run::run;
 const REST: Duration = Duration::from_millis(80);
 /// How many programs run ahead for what may be in view next.
 const NEAR: usize = 4;
+/// How long something is in front before a shell gets ready in its directory, so
+/// going past many does not start one for each.
+const STAY: Duration = Duration::from_millis(500);
+/// How long one may take to start before it says what it waits for.
+const SLOW: Duration = Duration::from_secs(1);
 /// How often to look whether a program shows something.
 const LOOK: Duration = Duration::from_millis(8);
 /// How long an agent that ended here may still be reported. One that still is
@@ -234,6 +239,8 @@ pub struct App {
     starting: HashMap<Key, Beginning>,
     /// They failed to start, and still have their place.
     unstarted: HashMap<Key, Beginning>,
+    /// The machine and directory in front, and since when.
+    stay: Option<((String, String), Instant)>,
     /// They start once it is known in which size they show.
     launches: HashMap<Key, Launch>,
     /// How many started so far.
@@ -337,6 +344,7 @@ impl App {
             fresh: HashSet::new(),
             starting: HashMap::new(),
             unstarted: HashMap::new(),
+            stay: None,
             launches: HashMap::new(),
             started_count: 0,
             guessed: HashSet::new(),
@@ -1233,7 +1241,11 @@ impl App {
         self.views.trim(&kept);
         self.catch_up();
         if !blank && wait.is_none() && self.starting.is_empty() {
-            self.prepare();
+            wait = self.prepare();
+        }
+        let started = focus.and_then(|key| self.starts_for(&key));
+        if let Some(rest) = started.and_then(|since| SLOW.checked_sub(since)) {
+            wait = Some(wait.unwrap_or(Duration::MAX).min(rest));
         }
         if blank {
             wait = Some(wait.unwrap_or(Duration::MAX).min(LOOK));
@@ -1241,18 +1253,29 @@ impl App {
         wait
     }
 
-    /// Lets every machine have ready what it shows next.
-    fn prepare(&self) {
+    /// Lets every machine have ready what it shows next. Returns when to do so
+    /// again, if nothing happens before.
+    fn prepare(&mut self) -> Option<Duration> {
+        let place = self.directory();
+        if self.stay.as_ref().map(|(place, _)| place) != place.as_ref() {
+            self.stay = place.map(|place| (place, Instant::now()));
+        }
+        let rest = self.stay.as_ref();
+        let rest = rest.map(|(_, since)| STAY.saturating_sub(since.elapsed()));
+        let rest = rest.filter(|rest| !rest.is_zero());
         // The line at the bottom is below what a whole window shows.
-        let Some(status) = self.layout.leaf_rect(draw::STATUS) else {
-            return;
-        };
-        for feed in self.stations.iter().flat_map(|station| &station.feeds) {
-            if feed.link == Link::Up {
-                let size = (status.width, status.y);
-                feed.source.prepare(size, Box::new(self.events()));
+        let status = self.layout.leaf_rect(draw::STATUS)?;
+        let size = (status.width, status.y);
+        for station in &self.stations {
+            let stay = self.stay.as_ref().filter(|_| rest.is_none());
+            let cwd = stay.filter(|((machine, _), _)| *machine == station.machine.name);
+            let cwd = cwd.map(|((_, cwd), _)| cwd.as_str());
+            for feed in station.feeds.iter().filter(|feed| feed.link == Link::Up) {
+                let events = Box::new(self.events());
+                feed.source.prepare(size, cwd, events);
             }
         }
+        rest
     }
 
     /// What the user may well look at next and that shows without a doubt, the
@@ -1362,10 +1385,10 @@ impl App {
             None => Some(format!("{} is not in the config", key.machine)),
             Some(Link::Waiting) => Some(format!("connecting to {}", key.machine)),
             Some(Link::Down(error)) => Some(format!("{}: {error}", key.machine)),
-            Some(Link::Up) if self.starting.contains_key(key) && self.views.get(key).is_none() => {
-                Some("starting".into())
+            Some(Link::Up) => {
+                let is_slow = self.starts_for(key).is_some_and(|since| since >= SLOW);
+                is_slow.then(|| format!("waiting for {}", key.machine))
             }
-            Some(Link::Up) => None,
         }
     }
 }

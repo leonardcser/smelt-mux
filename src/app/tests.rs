@@ -28,6 +28,12 @@ impl Source for Fake {
         self.0
     }
 
+    fn unnamed(&self) -> &'static str {
+        "new"
+    }
+
+    fn prepare(&self, _: Size, _: Option<&str>, _: Events) {}
+
     fn watch(&self, _: Box<dyn Fn(News) + Send + Sync>) -> Later<'_, ()> {
         Box::pin(std::future::pending())
     }
@@ -44,7 +50,6 @@ impl Source for Fake {
         (self.0 == Kind::Agent).then(|| Plan {
             id: "a9".into(),
             key: "key".into(),
-            name: "new".into(),
             terminal: Terminal::spawn(command, events),
         })
     }
@@ -185,7 +190,6 @@ fn a_pane_closes_with_its_program_but_waits_for_a_lost_machine() {
 fn new_one(id: &str) -> New {
     New {
         id: id.into(),
-        name: String::new(),
         terminal: None,
     }
 }

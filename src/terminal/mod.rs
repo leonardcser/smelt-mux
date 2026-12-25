@@ -9,15 +9,16 @@ mod holder;
 
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
-use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use smelt_pty::Terminal;
+use smelt_worktree::ProjectSnapshot;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
@@ -31,6 +32,9 @@ pub use holder::run;
 const READY: Duration = Duration::from_secs(5);
 /// How long one may take to end. Its program gets two seconds of it.
 const END: Duration = Duration::from_secs(5);
+
+/// Columns and rows.
+pub type Size = (u16, u16);
 
 /// What a terminal is, for everyone who lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,13 +79,23 @@ pub struct Start {
     pub command: Vec<String>,
 }
 
+impl Start {
+    pub fn shell(cwd: PathBuf, size: Option<Size>) -> Self {
+        Self {
+            cwd: Some(cwd),
+            size: size.map(|(columns, rows)| vec![columns, rows]),
+            ..Self::default()
+        }
+    }
+}
+
 /// What a program wants that shows a terminal. It asks in one line of JSON, gets
 /// an [`Answer`] in another, and then the terminal talks.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     /// A new shell in this directory, with this many columns and rows.
-    Start(PathBuf, Option<(u16, u16)>),
+    Start(PathBuf, Option<Size>),
     /// The one with this ID.
     Attach(String),
 }
@@ -170,43 +184,114 @@ pub fn private(path: PathBuf) -> Result<PathBuf> {
 
 /// Starts a terminal and returns its ID once it can be attached to.
 pub async fn start(start: Start) -> Result<String> {
-    let id = format!("{:08x}", RandomState::new().hash_one(0) as u32);
-    let files = Files::of(&id)?;
-    let directory = places::directory(start.cwd.as_deref().unwrap_or(Path::new(".")))?;
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    command.args(["terminal", "run", &id]);
-    if let Some(name) = &start.name {
-        command.arg(format!("--name={name}"));
-    }
-    if let Some(size) = &start.size {
-        command.arg("--size");
-        command.args(size.iter().map(u16::to_string));
-    }
-    command.arg("--").args(&start.command);
-    command
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(File::create(&files.log)?);
-    smelt_control::detach(&mut command);
-    let mut child = command.spawn()?;
-    let deadline = Instant::now() + READY;
-    // It has its lock by then. Before, it would look like a dead one.
-    while !files.record.exists() {
-        let ended = child.try_wait()?.is_some();
-        if ended || Instant::now() > deadline {
-            let _ = child.kill();
-            let printed = fs::read_to_string(&files.log).unwrap_or_default();
-            files.remove();
-            match printed.trim() {
-                "" => bail!("the terminal did not start"),
-                printed => bail!("{}", printed.trim_start_matches("Error: ")),
-            }
+    Fresh::new(&start)?.keep(None).await
+}
+
+/// A terminal that nobody knows of yet. It ends if it is dropped, and also if
+/// this process does.
+struct Fresh {
+    id: String,
+    files: Files,
+    process: Child,
+}
+
+impl Fresh {
+    fn new(start: &Start) -> Result<Self> {
+        let id = format!("{:08x}", RandomState::new().hash_one(0) as u32);
+        let files = Files::of(&id)?;
+        let directory = places::directory(start.cwd.as_deref().unwrap_or(Path::new(".")))?;
+        let mut command = Command::new(std::env::current_exe()?);
+        command.args(["terminal", "run", &id]);
+        if let Some(name) = &start.name {
+            command.arg(format!("--name={name}"));
         }
-        sleep(Duration::from_millis(5)).await;
+        if let Some(size) = &start.size {
+            command.arg("--size");
+            command.args(size.iter().map(u16::to_string));
+        }
+        command.arg("--").args(&start.command);
+        command
+            .current_dir(directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(File::create(&files.log)?);
+        smelt_control::detach(&mut command);
+        let process = command.spawn()?;
+        Ok(Self { id, files, process })
     }
-    let _ = fs::remove_file(&files.log);
-    Ok(id)
+
+    /// Lets it run on by itself, in `size` if it is to change. Returns its ID
+    /// once it can be attached to.
+    async fn keep(mut self, size: Option<Size>) -> Result<String> {
+        let mut line = serde_json::to_vec(&size)?;
+        line.push(b'\n');
+        // If it is gone, its log says below why.
+        let mut input = self.process.stdin.take().expect("piped");
+        let _ = input.write_all(&line);
+        let files = &self.files;
+        let deadline = Instant::now() + READY;
+        // It has its lock by then. Before, it would look like a dead one.
+        while !files.record.exists() {
+            let ended = self.process.try_wait()?.is_some();
+            if ended || Instant::now() > deadline {
+                let _ = self.process.kill();
+                let printed = fs::read_to_string(&files.log).unwrap_or_default();
+                files.remove();
+                match printed.trim() {
+                    "" => bail!("the terminal did not start"),
+                    printed => bail!("{}", printed.trim_start_matches("Error: ")),
+                }
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        let _ = fs::remove_file(&files.log);
+        Ok(self.id)
+    }
+}
+
+/// A shell that has loaded the config of the user before anyone asks for it.
+struct Warm {
+    terminal: Fresh,
+    place: Place,
+}
+
+/// What a prompt may tell of a directory. A shell that started when it was
+/// another is not like a new one.
+#[derive(PartialEq, Eq)]
+struct Place {
+    /// Another one may have the same path later.
+    directory: (u64, u64),
+    path: PathBuf,
+    branch: String,
+}
+
+impl Place {
+    fn of(path: &Path) -> Result<Self> {
+        let path = places::directory(path)?;
+        let metadata = path.metadata()?;
+        let project = ProjectSnapshot::discover(&path, None).context;
+        Ok(Self {
+            directory: (metadata.dev(), metadata.ino()),
+            path,
+            branch: project.branch,
+        })
+    }
+}
+
+impl Warm {
+    fn new(shell: Start) -> Result<Self> {
+        let place = Place::of(shell.cwd.as_deref().unwrap_or(Path::new(".")))?;
+        let terminal = Fresh::new(&shell)?;
+        Ok(Self { terminal, place })
+    }
+
+    /// Its ID, if it is as good as a new one in `cwd`.
+    async fn take(self, cwd: &Path, size: Option<Size>) -> Option<String> {
+        if Place::of(cwd).ok()? != self.place {
+            return None;
+        }
+        self.terminal.keep(size).await.ok()
+    }
 }
 
 /// The terminals of this machine, oldest first.
@@ -263,8 +348,11 @@ async fn open(id: &str) -> Result<UnixStream> {
 }
 
 /// Does what the first line of standard input [asks](Ask) for, and then passes
-/// on what the terminal says. Until that line comes it only waits.
-pub async fn attach() -> Result<()> {
+/// on what the terminal says. Until that line comes it only waits, with a shell
+/// at hand if it is told where one is likely to be asked for.
+pub async fn attach(shell: Option<Start>) -> Result<()> {
+    // Without one, a new shell starts when it is asked for.
+    let warm = shell.and_then(|shell| Warm::new(shell).ok());
     let mut input = BufReader::new(tokio::io::stdin());
     let mut line = String::new();
     if input.read_line(&mut line).await? == 0 {
@@ -275,12 +363,14 @@ pub async fn attach() -> Result<()> {
         let id = match ask {
             Ask::Attach(id) => id,
             Ask::Start(cwd, size) => {
-                let new = Start {
-                    cwd: Some(cwd),
-                    size: size.map(|(columns, rows)| vec![columns, rows]),
-                    ..Start::default()
+                let ready = match warm {
+                    Some(warm) => warm.take(&cwd, size).await,
+                    None => None,
                 };
-                start(new).await?
+                match ready {
+                    Some(id) => id,
+                    None => start(Start::shell(cwd, size)).await?,
+                }
             }
         };
         let stream = open(&id).await?;
