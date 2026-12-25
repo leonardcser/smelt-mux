@@ -808,23 +808,23 @@ impl App {
         }
     }
 
-    /// The cells that the longest worktree takes among the agents of the project
-    /// around the row `at`.
+    /// The cells that the longest worktree takes among the row `at` and the
+    /// agents in worktrees right above and below it.
     fn worktrees_width(&self, at: usize) -> u16 {
-        let is_group = |row: &Row| !matches!(row, Row::Agent(_));
-        let start = self.rows[..at].iter().rposition(is_group);
-        let agents = self.rows[start.map_or(0, |group| group + 1)..].iter();
-        let items = agents.map_while(|row| match row {
-            Row::Agent(key) => Some(self.items.get(key)),
+        let width = |row: &Row| match row {
+            Row::Agent(key) => {
+                let item = self.items.get(key)?;
+                (!item.worktree.is_empty()).then(|| display_width(&item.label()))
+            }
             _ => None,
-        });
-        let in_worktrees = items.flatten().filter(|item| !item.worktree.is_empty());
-        let widths = in_worktrees.map(|item| display_width(&item.label()));
-        widths.max().unwrap_or(0)
+        };
+        let above = self.rows[..=at].iter().rev().map_while(width);
+        let below = self.rows[at + 1..].iter().map_while(width);
+        above.chain(below).max().unwrap_or(0)
     }
 
-    /// The slugs of a project line up behind its worktrees, which take at most
-    /// half of the room.
+    /// A slug comes first, or behind the worktree. There it lines up with those
+    /// next to it, whose worktrees take at most half of the room.
     fn agent_row(
         &self,
         slice: &mut GridSlice<'_>,
@@ -843,7 +843,7 @@ impl App {
             _ => (fg(AGENT), fg(Color::DarkGrey)),
         };
         let (icon, color) = glyph(item, status, selected);
-        let col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
+        let mut col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
 
         let age = match item.state {
             State::Working | State::Waiting => String::new(),
@@ -852,18 +852,15 @@ impl App {
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
-        let worktrees = worktrees.min(end.saturating_sub(col) / 2);
         if !item.worktree.is_empty() {
             let style = match selected || status.stashed {
                 true => text,
                 false => fg(WORKTREE),
             };
+            let worktrees = worktrees.min(end.saturating_sub(col) / 2);
             slice.put_str(col, row, &shorten(&item.label(), worktrees), style);
+            col += worktrees + 1;
         }
-        let col = match worktrees {
-            0 => col,
-            _ => col + worktrees + 1,
-        };
         let name = shorten(&item.name, end.saturating_sub(col));
         slice.put_str(col, row, &name, text);
     }
