@@ -16,6 +16,8 @@ use tokio::time::sleep;
 use crate::load::{Load, Meter};
 use crate::terminal::{private, state_dir};
 
+/// The time between two readings, which samples sum up.
+const READING: Duration = Duration::from_secs(2);
 /// The time between two samples.
 pub const STEP_MS: u64 = 60 * 1000;
 pub const HOUR_MS: u64 = 60 * 60 * 1000;
@@ -29,8 +31,12 @@ pub const KEPT_MS: u64 = 7 * DAY_MS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     pub at_ms: u64,
+    /// The mean.
     #[serde(flatten)]
     pub load: Load,
+    /// The most in that time. Old samples do not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak: Option<Load>,
 }
 
 fn directory() -> Result<PathBuf> {
@@ -66,19 +72,32 @@ pub async fn record() -> Result<()> {
     let program = std::env::current_exe()?;
     let installed = fs::metadata(&program)?.modified()?;
     let mut meter = Meter::new()?;
+    let mut readings = Vec::new();
+    let mut last_ms = nearest_step(now_ms()?);
     loop {
-        // A sleep may end a little early or late, so this is the nearest step.
-        let step = (now_ms()? + STEP_MS / 2) / STEP_MS + 1;
-        let left = (step * STEP_MS).saturating_sub(now_ms()?);
-        sleep(Duration::from_millis(left)).await;
-        let at_ms = (now_ms()? + STEP_MS / 2) / STEP_MS * STEP_MS;
-        let load = meter.read();
-        write(&directory, &Sample { at_ms, load })?;
+        sleep(READING).await;
+        readings.push(meter.read());
+        let now = now_ms()?;
+        let (Some(load), true) = (Load::mean(&readings), now >= last_ms + STEP_MS) else {
+            continue;
+        };
+        last_ms = nearest_step(now);
+        let sample = Sample {
+            at_ms: last_ms,
+            load,
+            peak: Load::most(&readings),
+        };
+        write(&directory, &sample)?;
+        readings.clear();
         if fs::metadata(&program)?.modified()? != installed {
             // Goes on as the version that was installed since.
             return Err(Command::new(&program).arg("record").exec().into());
         }
     }
+}
+
+fn nearest_step(at_ms: u64) -> u64 {
+    (at_ms + STEP_MS / 2) / STEP_MS * STEP_MS
 }
 
 /// Adds a sample, and removes the days that are too old.
@@ -165,19 +184,8 @@ pub fn means(samples: &[Sample], (start_ms, end_ms): (u64, u64), count: u64) -> 
         if recorded * 2 < end - start {
             return None;
         }
-        let of = |part: fn(&Load) -> Option<u8>| {
-            let values = within.iter().filter_map(|sample| part(&sample.load));
-            let (sum, count) = values.fold((0, 0), |(sum, count), value| {
-                (sum + u32::from(value), count + 1)
-            });
-            Some((sum + count / 2).checked_div(count)? as u8)
-        };
-        Some(Load {
-            cpu: of(|load| Some(load.cpu))?,
-            memory: of(|load| Some(load.memory))?,
-            disk: of(|load| Some(load.disk))?,
-            gpu: of(|load| load.gpu),
-        })
+        let loads: Vec<_> = within.iter().map(|sample| sample.load).collect();
+        Load::mean(&loads)
     };
     (0..count).map(mean).collect()
 }
@@ -195,13 +203,10 @@ fn between(samples: &[Sample], at_ms: u64) -> Option<Load> {
         return Some(before.load);
     };
     let part = (at_ms - before.at_ms) as f64 / (after.at_ms - before.at_ms) as f64;
-    let mix = |from: u8, to: u8| (f64::from(from) * (1.0 - part) + f64::from(to) * part) as u8;
-    let (from, to) = (before.load, after.load);
-    Some(Load {
-        cpu: mix(from.cpu, to.cpu),
-        memory: mix(from.memory, to.memory),
-        disk: mix(from.disk, to.disk),
-        gpu: from.gpu.zip(to.gpu).map(|(from, to)| mix(from, to)),
+    // Something that only one of them knows stays as it is.
+    Load::join(&[before.load, after.load], |values| {
+        let (from, to) = (values[0], values[values.len() - 1]);
+        (f64::from(from) * (1.0 - part) + f64::from(to) * part) as u8
     })
 }
 
@@ -217,6 +222,7 @@ mod tests {
         Sample {
             at_ms: step * STEP_MS,
             load,
+            peak: None,
         }
     }
 

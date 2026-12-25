@@ -2,6 +2,8 @@
 
 mod app;
 mod config;
+#[cfg_attr(not(target_os = "linux"), path = "gpu_unsupported.rs")]
+mod gpu;
 mod history;
 mod load;
 mod machine;
