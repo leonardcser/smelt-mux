@@ -9,11 +9,11 @@ lose the connection. Open it again and everything is where you left it.
 ## Get started
 
 You need smelt and smelt-mux on every machine, and `ssh` to get from yours to
-the others. smelt-mux uses the branch `smelt-mux` of
-[smelt](https://github.com/leonardcser/smelt) for now. In this repository:
+the others. smelt-mux uses the branch `main` of
+[smelt](https://github.com/leonardcser/smelt). In this repository:
 
 ```sh
-cargo install --locked --branch smelt-mux \
+cargo install --locked --branch main \
   --git https://github.com/leonardcser/smelt smelt-agent
 cargo install --path . --locked
 ```
@@ -156,7 +156,7 @@ into `~/.config/smelt/skills`.
 
 ### Agents that message each other
 
-With the [peers plugin](https://github.com/leonardcser/smelt/blob/smelt-mux/docs/docs/extend/bundled-plugins.md#peers)
+With the [peers plugin](https://github.com/leonardcser/smelt/blob/main/docs/docs/extend/bundled-plugins.md#peers)
 of smelt, agents find and message each other, also on other machines. Your
 machine reaches the others with `ssh`, but they may not reach yours. Let them
 message the agents on it in `~/.config/smelt-mux/config.toml`:
@@ -230,7 +230,7 @@ watches sessions anywhere, `smelt-pty` runs, serves and shows terminals, and
 scripts/check
 ```
 
-`cargo update smelt-control` moves to the latest commit of the smelt branch. To
+`cargo update smelt-control` moves to the latest commit of smelt. To
 try changes of smelt before you push them, name your checkout of it in
 `.cargo/config.toml`, which Git ignores:
 
