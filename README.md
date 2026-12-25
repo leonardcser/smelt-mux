@@ -208,9 +208,10 @@ one for the rest, so a terminal that prints a lot does not slow down the agents.
 A connection stays open for a minute after its last use. If your SSH config sets
 a `ControlPath` for the machine, that one is used instead.
 
-An SSH server usually lets 10 programs share a connection. Each agent and terminal
-you open is one, and one more waits for the next terminal. Any beyond that work
-too, but they open slower, since each logs in by itself. To raise the limit, set
+The 30 agents and terminals you looked at last stay connected, so going back to
+one is instant. An SSH server usually lets 10 programs share a connection. Each
+of the 30 is one, and one more waits for the next terminal. Any beyond the limit
+work too, but they open slower, since each logs in by itself. To raise it, set
 `MaxSessions 100` in `/etc/ssh/sshd_config` on the machine and reload its SSH
 server.
 

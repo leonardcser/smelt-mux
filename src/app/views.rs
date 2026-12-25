@@ -1,15 +1,19 @@
-//! The terminals that show agents and terminals in this process. The last few
-//! stay connected, so going back to one shows it at once.
+//! The terminals that show agents and terminals in this process. Those used last
+//! stay connected, so going back to one shows it at once. Of the others, a
+//! picture shows until they are connected again.
 
 use std::time::{Duration, Instant};
 
-use smelt_pty::{Exit, Terminal};
+use smelt_pty::{Exit, Snapshot, Terminal};
+use smelt_style::style::Style;
+use smelt_term::grid::GridSlice;
 
 use super::space::Key;
 
-/// How many stay connected. With the app itself, these are as many as `sshd`
-/// allows over one connection.
-pub const MOST: usize = 9;
+/// How many stay connected. Each is a process here and one on its machine.
+pub const MOST: usize = 30;
+/// How many of the others to keep a picture of.
+const PICTURES: usize = 100;
 /// How long one may stay blank before it shows as it is.
 const BLANK: Duration = Duration::from_secs(1);
 /// How long to wait before connecting again.
@@ -22,13 +26,29 @@ const REDRAW: Duration = Duration::from_millis(100);
 pub struct Views {
     /// The one used last is at the end.
     views: Vec<View>,
+    /// The latest is at the end.
+    pictures: Vec<(Key, Picture)>,
+}
+
+/// What a program showed before the connection to it ended.
+pub struct Picture(Snapshot);
+
+impl Picture {
+    pub fn paint(&self, slice: &mut GridSlice<'_>) {
+        for (row, line) in (0..slice.height()).zip(&self.0.lines[self.0.screen..]) {
+            slice.put_str(0, row, &line.text, Style::new());
+            for (cells, style) in &line.spans {
+                for column in cells.start..cells.end.min(slice.width()) {
+                    slice.restyle(column, row, *style);
+                }
+            }
+        }
+    }
 }
 
 pub struct View {
     pub key: Key,
     terminal: Terminal,
-    /// What it showed before the connection was lost, until it draws again.
-    before: Option<Terminal>,
     drawn: bool,
     opened: Instant,
     /// When it got a size that it has not drawn for yet.
@@ -48,10 +68,7 @@ pub enum Fate {
 impl View {
     /// What to draw. Nothing until there is something to see.
     pub fn screen(&self) -> Option<&Terminal> {
-        if self.drawn {
-            return Some(&self.terminal);
-        }
-        self.before.as_ref()
+        self.drawn.then_some(&self.terminal)
     }
 
     pub fn terminal(&self) -> &Terminal {
@@ -85,6 +102,12 @@ impl Views {
         self.views.iter().find(|view| view.key == *key)
     }
 
+    /// What to draw for one that has nothing to see yet.
+    pub fn picture(&self, key: &Key) -> Option<&Picture> {
+        let (_, picture) = self.pictures.iter().find(|(of, _)| of == key)?;
+        Some(picture)
+    }
+
     /// The ones whose program ended, and how.
     pub fn ended(&self) -> impl Iterator<Item = (&Key, Exit)> {
         self.views.iter().filter_map(|view| match view.fate() {
@@ -105,14 +128,10 @@ impl Views {
     /// Shows `terminal` for `key` from now on. What it showed so far stays in
     /// view until the new one has drawn.
     pub fn insert(&mut self, key: Key, terminal: Terminal) {
-        let before = self.remove(&key).map(|old| match old.drawn {
-            true => old.terminal,
-            false => old.before.unwrap_or(old.terminal),
-        });
+        self.disconnect(&key);
         self.views.push(View {
             key,
             terminal,
-            before,
             drawn: false,
             opened: Instant::now(),
             resized: None,
@@ -136,17 +155,31 @@ impl Views {
 
     /// Disconnects the ones used longest ago, but none of `kept`.
     pub fn trim(&mut self, kept: &[Key]) {
-        let mut extra = self.views.len().saturating_sub(MOST);
-        self.views.retain(|view| {
-            let gone = extra > 0 && !kept.contains(&view.key);
-            extra -= usize::from(gone);
-            !gone
-        });
+        let extra = self.views.len().saturating_sub(MOST);
+        let keys = self.views.iter().map(|view| &view.key);
+        let gone = keys.filter(|key| !kept.contains(key)).take(extra);
+        for key in gone.cloned().collect::<Vec<_>>() {
+            self.disconnect(&key);
+        }
     }
 
-    pub fn remove(&mut self, key: &Key) -> Option<View> {
-        let at = self.views.iter().position(|view| view.key == *key)?;
-        Some(self.views.remove(at))
+    /// Ends the program that shows `key`, and keeps a picture of it.
+    fn disconnect(&mut self, key: &Key) {
+        let at = self.views.iter().position(|view| view.key == *key);
+        let view = at.map(|at| self.views.remove(at));
+        if let Some(view) = view.filter(|view| view.drawn) {
+            self.pictures.retain(|(of, _)| of != key);
+            let picture = Picture(view.terminal.snapshot());
+            self.pictures.push((view.key, picture));
+            let extra = self.pictures.len().saturating_sub(PICTURES);
+            self.pictures.drain(..extra);
+        }
+    }
+
+    /// Forgets all about `key`.
+    pub fn remove(&mut self, key: &Key) {
+        self.views.retain(|view| view.key != *key);
+        self.pictures.retain(|(of, _)| of != key);
     }
 
     /// Notices the ones that have drawn. Returns whether some still have not.
@@ -156,7 +189,7 @@ impl Views {
             view.drawn = view.opened.elapsed() > BLANK && view.terminal.is_running()
                 || !view.terminal.snapshot().text().trim().is_empty();
             if view.drawn {
-                view.before = None;
+                self.pictures.retain(|(of, _)| *of != view.key);
             }
             waiting |= !view.drawn && view.terminal.is_running();
         }

@@ -264,6 +264,7 @@ impl Painter<'_> {
     fn program(&mut self, slice: &mut GridSlice<'_>, key: &Key, focused: bool) {
         self.hits.record(slice.grid_rect(), Hit::Pane(key.clone()));
         let screen = self.app.views.get(key).and_then(|view| view.screen());
+        let picture = self.app.views.picture(key);
         if let Some(terminal) = screen {
             let reading = self.app.reading.filter(|_| focused);
             let cursor = Style::new().reverse();
@@ -279,10 +280,13 @@ impl Painter<'_> {
                 let at = slice.width().saturating_sub(display_width(&text));
                 slice.put_str(at, 0, &text, fg(Color::Black).bg(AGENT));
             }
+        } else if let Some(picture) = picture {
+            picture.paint(slice);
         }
         if let Some(trouble) = self.app.trouble(key) {
             let row = slice.height().saturating_sub(1);
-            let row = if screen.is_some() { row } else { row.min(1) };
+            let is_empty = screen.is_none() && picture.is_none();
+            let row = if is_empty { row.min(1) } else { row };
             let text = shorten(&trouble, slice.width().saturating_sub(2));
             slice.fill_row(row, Style::new());
             slice.put_str(1, row, &text, fg(QUIET));
