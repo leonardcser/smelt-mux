@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use crossterm::event::{Event, KeyCode, KeyEvent};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use smelt_pty::Terminal;
-use smelt_term::Surface;
+use smelt_term::{Rect, Surface};
 use tokio::sync::mpsc;
 
 use super::keys::Command;
@@ -480,4 +482,21 @@ fn a_machine_with_another_build_is_told_until_it_has_the_same() {
     assert_eq!(app.other_builds(), ["box has smelt 1, here is 2"]);
     app.learn(1, TERMINAL, machine_news("2"));
     assert_eq!(app.other_builds(), [""; 0]);
+}
+
+#[test]
+fn a_click_beside_the_rows_of_the_sidebar_stops_typing() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1"]));
+    press(&mut app, "i");
+    assert!(app.typing);
+    app.hits.record(Rect::new(0, 0, 20, 10), Hit::Sidebar);
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 9,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.input(&mut Surface::default(), Event::Mouse(click));
+    assert!(!app.typing);
 }

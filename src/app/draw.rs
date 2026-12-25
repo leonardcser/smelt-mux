@@ -218,6 +218,9 @@ struct Painter<'a> {
 
 impl Painter<'_> {
     fn paint(&mut self, id: PaintId, slice: &mut GridSlice<'_>) {
+        if id == LIST {
+            self.hits.record(slice.grid_rect(), Hit::Sidebar);
+        }
         match id {
             LIST if self.app.finder.is_some() => self.finder(slice),
             LIST => self.list(slice),
@@ -534,7 +537,7 @@ impl Painter<'_> {
             _ if app.help => Some(("keys", Color::White)),
             (Some(finder), ..) if finder.typing => Some(("find", Color::White)),
             (Some(_), ..) => Some(("normal", Color::White)),
-            (_, true, _) => Some(("typing", Color::Green)),
+            (_, true, _) => Some(("insert", Color::Green)),
             (.., Some(_)) => Some(("select", Color::Yellow)),
             _ => None,
         };
@@ -654,7 +657,7 @@ impl Painter<'_> {
                     hint("j k", "tokens or cost");
                     hint("H L", "load");
                 }
-                Tab::Agents => hint(&key(Command::Type), "type"),
+                Tab::Agents => hint(&key(Command::Type), "insert"),
                 Tab::Projects => {}
             }
             hint(&key(Command::Help), "keys");

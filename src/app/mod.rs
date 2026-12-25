@@ -169,6 +169,8 @@ pub struct Reading {
 #[derive(Clone, Debug)]
 pub enum Hit {
     Tab(Tab),
+    /// The sidebar, where it has no row to click.
+    Sidebar,
     Row(usize),
     Found(usize),
     Window(usize),

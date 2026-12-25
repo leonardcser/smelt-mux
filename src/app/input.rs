@@ -923,10 +923,11 @@ impl App {
                 }
             }
             Hit::Pane(key) => self.pane_mouse(key, event),
-            Hit::Row(_) | Hit::Found(_) if wheel != 0 => self.step(wheel, false),
+            Hit::Sidebar | Hit::Row(_) | Hit::Found(_) if wheel != 0 => self.step(wheel, false),
             _ if !pressed => {}
             Hit::Day(_) | Hit::Time(_) => {}
             Hit::Tab(tab) => self.show_list(tab),
+            Hit::Sidebar => self.typing = false,
             Hit::Period(period) => self.period = period,
             Hit::Measure(measure) => self.measure = measure,
             Hit::Span(span) => self.span = span,
