@@ -83,10 +83,13 @@ impl Source for Smelt {
         }))
     }
 
-    fn stop(&self, id: &str) -> Later<'_, Result<(), String>> {
+    fn stop(&self, id: &str, now: bool) -> Later<'_, Result<(), String>> {
         let session = self.0.host.session(id);
         Box::pin(async move {
-            let stopped = session.stop().await;
+            let stopped = match now {
+                true => session.stop_now().await,
+                false => session.stop().await,
+            };
             stopped.map(drop).map_err(|error| error.to_string())
         })
     }

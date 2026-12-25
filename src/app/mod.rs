@@ -9,9 +9,11 @@ mod draw;
 mod finder;
 mod input;
 mod keys;
+mod question;
 mod rows;
 mod run;
 mod space;
+mod start;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -24,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use crossterm::event::Event;
 use smelt_control::{Program, UsageGroup, UsageQuery};
 use smelt_pty::Terminal;
 use smelt_style::style::Color;
@@ -40,8 +43,10 @@ use crate::source::{Item, Kind, News, Source, sources};
 use changes::Change;
 use finder::{Candidate, Finder, Place};
 use keys::{Checkout, Job, Keymap, Stroke};
+use question::Question;
 use rows::{Row, Section, Tab};
-use space::{Direction, Key, Pane, Space};
+use space::{Key, Pane, Space};
+use start::Spot;
 use state::{Marked, Saved};
 use usage::{Period, Usage};
 use views::{Fate, Views};
@@ -51,6 +56,10 @@ pub use run::run;
 /// How long a row is selected before its program shows, so going through the
 /// list does not start one for each.
 const REST: Duration = Duration::from_millis(80);
+/// How many programs run ahead for what may be in view next.
+const NEAR: usize = 4;
+/// How often to look whether a program shows something.
+const LOOK: Duration = Duration::from_millis(8);
 
 /// The colors of the names of other machines, in the order of the config.
 const COLORS: [Color; 6] = [
@@ -64,7 +73,7 @@ const COLORS: [Color; 6] = [
 
 /// Something happened outside the app.
 pub enum Msg {
-    Input(crossterm::event::Event),
+    Input(Event),
     InputEnded(std::io::Error),
     News {
         machine: usize,
@@ -72,32 +81,15 @@ pub enum Msg {
         news: News,
     },
     View(smelt_pty::Event),
-    Started {
-        machine: usize,
-        feed: usize,
-        cwd: String,
-        spot: Spot,
-        result: Result<String, String>,
-    },
+    /// Its ID and its directory.
+    Started(Key, Result<(String, String), String>),
     Revived(Key, Result<String, String>),
-    Stopped(Key, Result<(), String>),
+    /// Whether it had to stop now.
+    Stopped(Key, bool, Result<(), String>),
     Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
     Places(usize, Vec<String>),
     /// The main checkout there, to do something in.
     Main(usize, Job, Result<String, String>),
-}
-
-/// Where something that starts will show.
-#[derive(Clone, Debug)]
-pub enum Spot {
-    Beside(Key, Direction),
-    Window {
-        machine: String,
-        project: String,
-        at_end: bool,
-    },
-    /// In a window of the project it turns out to be in.
-    Own,
 }
 
 /// A machine and what the app knows about it.
@@ -114,8 +106,6 @@ pub struct Station {
 pub struct Feed {
     source: Arc<dyn Source>,
     pub link: Link,
-    /// How many are about to start.
-    starting: usize,
 }
 
 /// Whether a source tells what runs.
@@ -199,6 +189,7 @@ pub struct App {
 
     pub finder: Option<Finder>,
     pub prompt: Option<Prompt>,
+    pub question: Option<Question>,
     pub popup: Option<Popup>,
     pub reading: Option<Reading>,
     pub help: bool,
@@ -221,8 +212,14 @@ pub struct App {
 
     /// Started here, and not told by their source yet.
     fresh: HashSet<Key>,
-    /// To show as soon as its source tells what it is.
-    opening: Option<Key>,
+    /// They show already, and have no ID yet.
+    starting: HashSet<Key>,
+    /// How many started so far.
+    started_count: usize,
+    /// In the project that seemed right, until their source tells which it is.
+    guessed: HashSet<Key>,
+    /// What was typed into those that show nothing yet.
+    typed: HashMap<Key, Vec<Event>>,
     /// A directory to show once its machine answers.
     awaited: Option<(usize, String)>,
     reviving: HashSet<Key>,
@@ -245,7 +242,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config, saved: Saved, tell: UnboundedSender<Msg>) -> Result<Self> {
+    pub fn new(config: Config, mut saved: Saved, tell: UnboundedSender<Msg>) -> Result<Self> {
+        saved.close_panes(start::was_starting);
         let keys = Keymap::new(&config)?;
         let here = Machine::here();
         let others: Vec<_> = config.others(&here).collect();
@@ -259,7 +257,6 @@ impl App {
                 .map(|source| Feed {
                     source: source.into(),
                     link: Link::Waiting,
-                    starting: 0,
                 })
                 .collect(),
             home: String::new(),
@@ -296,6 +293,7 @@ impl App {
             typing: false,
             finder: None,
             prompt: None,
+            question: None,
             popup: None,
             reading: None,
             help: false,
@@ -309,7 +307,10 @@ impl App {
             pointer: input::Pointer::default(),
             hold: input::Hold::default(),
             fresh: HashSet::new(),
-            opening: None,
+            starting: HashSet::new(),
+            started_count: 0,
+            guessed: HashSet::new(),
+            typed: HashMap::new(),
             awaited: None,
             reviving: HashSet::new(),
             stopping: HashSet::new(),
@@ -496,10 +497,11 @@ impl App {
             told.keys().any(is) || panes.iter().any(is)
         });
         self.items.extend(told);
-        self.adopt(machine, feed);
-        if let Some(key) = self.opening.take_if(|key| self.items.contains_key(key)) {
-            self.open(&key);
+        let guessed: Vec<_> = self.guessed.iter().cloned().collect();
+        for key in &guessed {
+            self.correct_guess(key);
         }
+        self.adopt(machine, feed);
         self.refresh();
     }
 
@@ -514,7 +516,7 @@ impl App {
         let is_ours =
             |key: &Key| key.machine == station.machine.name && key.source == feed.source.name();
         // One that starts gets its place when that is done.
-        let starting = feed.starting > 0 || self.reviving.iter().any(is_ours);
+        let starting = self.starting.iter().chain(&self.reviving).any(is_ours);
         if feed.source.kind() != Kind::Terminal || starting {
             return;
         }
@@ -536,81 +538,31 @@ impl App {
             cwd: item.cwd.clone(),
             name: item.label(),
         };
+        Some(self.add_pane(&item.project.clone(), pane, true))
+    }
+
+    /// Adds a window with `pane` to a project, and returns where that is.
+    fn add_pane(&mut self, project: &str, pane: Pane, at_end: bool) -> usize {
+        let machine = pane.key.machine.clone();
         let mut spaces = self.saved.spaces.iter();
-        let known = spaces.position(|space| space.is(&key.machine, &item.project));
+        let known = spaces.position(|space| space.is(&machine, project));
         let at = known.unwrap_or_else(|| {
             // At the start, as the one at the end is in front.
-            let space = Space::new(&key.machine, &item.project, &item.cwd);
+            let space = Space::new(&machine, project, &pane.cwd);
             self.saved.spaces.insert(0, space);
             0
         });
-        self.saved.spaces[at].add(pane, true);
+        self.saved.spaces[at].add(pane, at_end);
         self.unsaved = true;
-        Some(at)
+        at
     }
 
-    pub fn started(
-        &mut self,
-        (machine, feed): (usize, usize),
-        cwd: String,
-        spot: Spot,
-        result: Result<String, String>,
-    ) {
-        let station = &mut self.stations[machine];
-        station.feeds[feed].starting -= 1;
-        let id = match result {
-            Ok(id) => id,
-            Err(error) => {
-                self.message = Some(format!("{}: {error}", station.machine.name));
-                self.adopt(machine, feed);
-                return;
-            }
-        };
-        let key = Key {
-            machine: station.machine.name.clone(),
-            source: station.feeds[feed].source.name().to_owned(),
-            id,
-        };
-        if !self.items.contains_key(&key) {
-            self.fresh.insert(key.clone());
-        }
-        let pane = Pane {
-            key: key.clone(),
-            cwd,
-            name: String::new(),
-        };
-        let placed = match spot {
-            Spot::Beside(beside, direction) => self.place_beside(&beside, direction, pane),
-            Spot::Window {
-                machine,
-                project,
-                at_end,
-            } => {
-                let mut spaces = self.saved.spaces.iter_mut();
-                let space = spaces.find(|space| space.is(&machine, &project));
-                space.map(|space| space.add(pane, at_end)).is_some()
-            }
-            Spot::Own => false,
-        };
-        self.adopt(machine, feed);
-        if placed || self.items.contains_key(&key) {
-            self.open(&key);
-        } else {
-            self.opening = Some(key);
-        }
-        self.refresh();
-    }
-
-    fn place_beside(&mut self, beside: &Key, direction: Direction, pane: Pane) -> bool {
+    /// Shows `new` wherever `old` was.
+    fn rename(&mut self, old: &Key, new: &Key) {
         for space in &mut self.saved.spaces {
-            if let Some(window) = space.position(beside) {
-                let window = &mut space.windows[window];
-                window.focus = beside.clone();
-                window.split(direction.axis(), pane);
-                return true;
-            }
+            space.rename(old, new);
         }
-        false
+        self.unsaved = true;
     }
 
     pub fn revived(&mut self, key: &Key, result: Result<String, String>) {
@@ -627,11 +579,11 @@ impl App {
             }
         };
         let new = Key { id, ..key.clone() };
-        for space in &mut self.saved.spaces {
-            space.rename(key, &new);
-        }
-        self.unsaved = true;
+        self.rename(key, &new);
         self.views.remove(key);
+        if let Some(typed) = self.typed.remove(key) {
+            self.typed.insert(new.clone(), typed);
+        }
         self.stopping.remove(&new);
         if !self.items.contains_key(&new) {
             self.fresh.insert(new);
@@ -639,23 +591,13 @@ impl App {
         self.refresh();
     }
 
-    pub fn stopped(&mut self, key: &Key, result: Result<(), String>) {
-        if let Err(error) = result {
-            self.stopping.remove(key);
-            self.message = Some(error);
-            self.refresh();
-        }
-    }
-
     /// Closes the pane of something that ended, or that nobody wants to see.
     fn drop_pane(&mut self, key: &Key) {
         self.views.remove(key);
         self.failed.remove(key);
-        for space in &mut self.saved.spaces {
-            space.remove(key);
-        }
+        self.typed.remove(key);
+        self.saved.close_panes(|pane| pane == key);
         self.unsaved = true;
-        self.saved.spaces.retain(|space| !space.windows.is_empty());
         if self.saved.spaces.is_empty() && self.screen == Screen::Front {
             self.show_list(Tab::Agents);
         }
@@ -830,7 +772,8 @@ impl App {
             Some(key) => self.open(&key),
             None => {
                 let path = path.display().to_string();
-                self.start(Kind::Terminal, &name, path, Spot::Own);
+                let there = (path, Checkout::Selected);
+                self.start(Kind::Terminal, &name, there, Spot::Own);
             }
         }
     }
@@ -845,6 +788,10 @@ impl App {
             self.message = Some(format!("{machine} is not in the config"));
             return;
         };
+        if job == Job::NewAgent {
+            self.start(Kind::Agent, &machine, (cwd, checkout), Spot::Own);
+            return;
+        }
         if checkout == Checkout::Selected {
             self.work_in(at, job, cwd);
             return;
@@ -860,12 +807,18 @@ impl App {
     pub fn work_in(&mut self, at: usize, job: Job, path: String) {
         let machine = self.stations[at].machine.name.clone();
         match job {
-            Job::NewAgent => self.start(Kind::Agent, &machine, path, Spot::Own),
+            Job::NewAgent => {
+                let there = (path, Checkout::Selected);
+                self.start(Kind::Agent, &machine, there, Spot::Own);
+            }
             Job::Terminal => {
                 let is_terminal = |key: &Key| self.kind(key) == Some(Kind::Terminal);
                 match self.pane_in(&machine, path.as_ref(), is_terminal) {
                     Some(key) => self.open(&key),
-                    None => self.start(Kind::Terminal, &machine, path, Spot::Own),
+                    None => {
+                        let there = (path, Checkout::Selected);
+                        self.start(Kind::Terminal, &machine, there, Spot::Own);
+                    }
                 }
             }
             Job::CopyPath => self.copy_path(path),
@@ -891,33 +844,8 @@ impl App {
         panes.find(is_there).cloned()
     }
 
-    /// Starts something of `kind` in a directory.
-    fn start(&mut self, kind: Kind, machine: &str, cwd: String, spot: Spot) {
-        let is = |station: &Station| station.machine.name == machine;
-        let Some(at) = self.stations.iter().position(is) else {
-            self.message = Some(format!("{machine} is not in the config"));
-            return;
-        };
-        let feeds = &mut self.stations[at].feeds;
-        let Some(feed) = feeds.iter().position(|feed| feed.source.kind() == kind) else {
-            return;
-        };
-        feeds[feed].starting += 1;
-        let source = Arc::clone(&feeds[feed].source);
-        let tell = self.tell.clone();
-        tokio::spawn(async move {
-            let result = source.start(&cwd).await;
-            let _ = tell.send(Msg::Started {
-                machine: at,
-                feed,
-                cwd,
-                spot,
-                result,
-            });
-        });
-    }
-
-    fn stop(&mut self, key: &Key) {
+    /// Without `now` it may refuse.
+    fn stop(&mut self, key: &Key, now: bool) {
         let Some(feed) = self.feed(key) else { return };
         let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
         self.stopping.insert(key.clone());
@@ -927,8 +855,8 @@ impl App {
             self.undone.clear();
         }
         tokio::spawn(async move {
-            let result = source.stop(&key.id).await;
-            let _ = tell.send(Msg::Stopped(key, result));
+            let result = source.stop(&key.id, now).await;
+            let _ = tell.send(Msg::Stopped(key, now, result));
         });
     }
 
@@ -946,7 +874,7 @@ impl App {
     fn close(&mut self, keys: Vec<Key>) {
         for key in keys {
             if self.kind(&key) == Some(Kind::Terminal) && self.items.contains_key(&key) {
-                self.stop(&key);
+                self.stop(&key, true);
             }
             self.drop_pane(&key);
         }
@@ -1170,7 +1098,6 @@ impl App {
             }
             self.show(key);
         }
-        self.views.trim(&visible);
         let focus = focus.filter(|_| self.focused);
         self.views.focus(focus.as_ref());
         if let Some(key) = &focus
@@ -1180,14 +1107,74 @@ impl App {
             self.unsaved = true;
             self.refresh();
         }
-        let (_, blank) = self.views.update();
+        let mut kept = visible;
+        let mut blank = self.views.update();
+        if !kept.is_empty() && wait.is_none() {
+            let near = self.near();
+            kept.extend(near.into_iter().take(NEAR));
+            kept.truncate(views::MOST);
+            // One after the other, so they do not slow down what is in view.
+            let is_new = |key: &&Key| self.views.get(key).is_none();
+            let next = kept.iter().find(is_new).filter(|_| !blank).cloned();
+            if let Some(next) = next {
+                self.show(&next);
+                self.give_likely_size(&next);
+                blank |= self.views.get(&next).is_some();
+            }
+        }
+        self.views.trim(&kept);
+        self.catch_up();
         if blank {
-            wait = Some(
-                wait.unwrap_or(Duration::MAX)
-                    .min(Duration::from_millis(100)),
-            );
+            wait = Some(wait.unwrap_or(Duration::MAX).min(LOOK));
         }
         wait
+    }
+
+    /// What the user may well look at next and that shows without a doubt, the
+    /// likeliest first.
+    fn near(&self) -> Vec<Key> {
+        let keys: Vec<_> = match self.screen {
+            _ if self.finder.is_some() => Vec::new(),
+            Screen::List => {
+                let steps = [1, -1, 2, 3].into_iter();
+                let rows = steps.filter_map(|step| {
+                    let at = self.cursor.checked_add_signed(step)?;
+                    self.row_key(self.rows.get(at)?)
+                });
+                rows.collect()
+            }
+            Screen::Front => {
+                let calls = self.agents();
+                let calls = calls.filter(|(key, item)| self.saved.status(key, item).calls());
+                let calls = calls.map(|(key, _)| key.clone());
+                let windows = self.space().into_iter().flat_map(|space| {
+                    let count = space.windows.len();
+                    let others = (1..count).map(move |step| (space.active + step) % count);
+                    others.map(|at| space.windows[at].focus.clone())
+                });
+                windows.chain(calls).collect()
+            }
+        };
+        let shows = |key: &Key| {
+            let runs = self.items.get(key).is_some_and(|item| !item.has_ended());
+            let feed = self.feed(key).filter(|feed| feed.link == Link::Up);
+            runs && feed.is_some() && !self.failed.contains_key(key) && !self.stopping.contains(key)
+        };
+        keys.into_iter().filter(shows).collect()
+    }
+
+    /// The size that one will have once it is in view. A terminal gets its size
+    /// from whoever uses it, so it keeps the one it has until then.
+    fn give_likely_size(&mut self, key: &Key) {
+        let leaf = match self.screen {
+            Screen::List => self.layout.leaf_rect(draw::PREVIEW),
+            Screen::Front => self.focused_leaf().map(|(_, rect)| rect),
+        };
+        if let Some(rect) = leaf
+            && self.kind(key) == Some(Kind::Agent)
+        {
+            self.views.resize(key, (rect.width, rect.height));
+        }
     }
 
     fn show(&mut self, key: &Key) {
@@ -1206,7 +1193,7 @@ impl App {
                     self.failed.insert(key.clone(), error);
                 }
             }
-        } else if !self.reviving.contains(key) {
+        } else if !self.reviving.contains(key) && !self.starting.contains(key) {
             let cwd = self.panes().find(|pane| pane.key == *key);
             if let Some(cwd) = cwd.map(|pane| pane.cwd.clone()) {
                 self.revive(key, cwd);
@@ -1237,6 +1224,7 @@ impl App {
             None => Some(format!("{} is not in the config", key.machine)),
             Some(Link::Waiting) => Some(format!("connecting to {}", key.machine)),
             Some(Link::Down(error)) => Some(format!("{}: {error}", key.machine)),
+            Some(Link::Up) if self.starting.contains(key) => Some("starting".into()),
             Some(Link::Up) => None,
         }
     }

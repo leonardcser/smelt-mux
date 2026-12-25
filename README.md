@@ -59,6 +59,9 @@ them.
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
 
+Closing asks first when something still runs there: a terminal ends with its
+pane, and an agent runs on. `y` closes it, any other key does not.
+
 In the list:
 
 | Key                         | What it does                              |
@@ -69,7 +72,7 @@ In the list:
 | `y`, `Y`                    | Copy the path of its checkout, or of main |
 | `space space`, `R`          | Read or unread, mark all read             |
 | `s`, `w`                    | Stash it, park it until it is done        |
-| `dd`                        | Stop it                                   |
+| `dd`                        | Stop it. Asks first if it works           |
 | `u`, `C-r`                  | Undo, redo                                |
 | `J`, `K`                    | Move it down or up in its project         |
 | `v`                         | Select several                            |
@@ -123,7 +126,7 @@ such as `rg` and `fd` read that file too.
 
 `C-a U` adds up the tokens and the cost of every session on every machine, by
 day, model, project and machine. It also shows how busy each machine is. The
-list shows that for the machine of the agent you select.
+bottom line shows that too, for the machine of what you look at.
 
 ## For agents
 
@@ -158,6 +161,11 @@ flowchart LR
   app -- "ssh: load, which terminals run" --> watch
   app -- "ssh: a terminal" --> terminals
 ```
+
+All of this shares two SSH connections to each machine, one for the sessions and
+one for the rest, so a terminal that prints a lot does not slow down the agents.
+A connection stays open for a minute after its last use. If your SSH config sets
+a `ControlPath` for the machine, that one is used instead.
 
 There is no daemon. `smelt-mux watch` runs only while the app is connected. What
 stays are the sessions, and one small process for each terminal.

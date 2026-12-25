@@ -44,7 +44,7 @@ impl Source for Fake {
         Box::pin(std::future::pending())
     }
 
-    fn stop(&self, _: &str) -> Later<'_, Result<(), String>> {
+    fn stop(&self, _: &str, _: bool) -> Later<'_, Result<(), String>> {
         Box::pin(std::future::pending())
     }
 }
@@ -55,7 +55,6 @@ fn app() -> App {
     let feeds = [Kind::Terminal, Kind::Agent].map(|kind| Feed {
         source: Arc::new(Fake(kind)),
         link: Link::Waiting,
-        starting: 0,
     });
     app.stations[0].feeds = feeds.into();
     app
@@ -154,35 +153,98 @@ fn a_pane_closes_with_its_program_but_waits_for_a_lost_machine() {
     assert_eq!(show(&app), "b[b1] a[a9]");
 }
 
-#[test]
-fn a_split_gets_what_starts_even_if_its_source_is_faster() {
-    let mut app = app();
-    app.learn(0, TERMINAL, items(&["a1"]));
-    app.open(&key(&app, TERMINAL, "a1"));
-    let start = |app: &mut App, told: &[&str], id: &str| {
-        app.stations[0].feeds[TERMINAL].starting += 1;
-        app.learn(0, TERMINAL, items(told));
-        let spot = Spot::Beside(key(app, TERMINAL, "a1"), Direction::Right);
-        app.started((0, TERMINAL), "/".into(), spot, Ok(id.into()));
-    };
-    start(&mut app, &["a1", "a2"], "a2");
-    assert_eq!(show(&app), "a[a1+a2]");
-    assert_eq!(app.target(), Some(key(&app, TERMINAL, "a2")));
-    start(&mut app, &["a1", "a2"], "a3");
-    app.learn(0, TERMINAL, items(&["a1", "a2", "a3"]));
-    assert_eq!(show(&app), "a[a1+a3+a2]");
+/// The one that shows and has no ID yet.
+fn starting(app: &App) -> Key {
+    app.starting.iter().next().unwrap().clone()
 }
 
-#[test]
-fn a_directory_opens_as_the_project_it_is_in() {
+#[tokio::test]
+async fn what_starts_shows_at_once_and_gets_what_was_typed() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1", "b1"]));
+    app.open(&key(&app, TERMINAL, "a1"));
+    app.command(&Command::Split(Direction::Right));
+    let new = starting(&app);
+    assert_eq!(app.target(), Some(new.clone()));
+    assert_eq!(show(&app), format!("b[b1] a[a1+{}]", new.id));
+    app.stations[0].feeds[TERMINAL].link = Link::Up;
+    app.settle();
+    assert!(app.reviving.is_empty());
+    press(&mut app, "ls");
+    // Its source may be the first to tell of it.
+    app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));
+    app.open(&key(&app, TERMINAL, "b1"));
+    app.started(&new, Ok(("a2".into(), "/".into())));
+    assert_eq!(show(&app), "a[a1+a2] b[b1]");
+    assert_eq!(app.typed[&key(&app, TERMINAL, "a2")].len(), 2);
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
+}
+
+#[tokio::test]
+async fn a_directory_opens_as_the_project_it_turns_out_to_be_in() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));
-    app.stations[0].feeds[TERMINAL].starting += 1;
-    app.started((0, TERMINAL), "/".into(), Spot::Own, Ok("b1".into()));
-    assert_eq!(show(&app), "a[a1]");
+    app.learn(0, TERMINAL, News::Machine(Load::default(), "/home".into()));
+    app.open_place(0, "/b1");
+    let new = starting(&app);
+    assert_eq!(show(&app), format!("a[a1] b1[{}]", new.id));
+    app.started(&new, Ok(("b1".into(), "/b1".into())));
+    assert_eq!(show(&app), "a[a1] b1[b1]");
     app.learn(0, TERMINAL, items(&["a1", "b1"]));
     assert_eq!(show(&app), "a[a1] b[b1]");
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
+
+    app.open_place(0, "/c1");
+    app.started(&starting(&app), Err("no room".into()));
+    assert_eq!(show(&app), "a[a1] b[b1]");
+}
+
+#[tokio::test]
+async fn the_finder_keeps_its_keys_whatever_starts() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1"]));
+    app.open(&key(&app, TERMINAL, "a1"));
+    app.command(&Command::NewWindow { at_end: true });
+    let new = starting(&app);
+    app.command(&Command::Find);
+    press(&mut app, "s");
+    app.started(&new, Ok(("a2".into(), "/".into())));
+    app.learn(0, TERMINAL, items(&["a1", "a2"]));
+    app.input(&mut Surface::default(), Event::Key(KeyCode::Tab.into()));
+    press(&mut app, "j");
+    assert_eq!(app.finder.unwrap().query, "sj");
+}
+
+#[tokio::test]
+async fn what_ends_work_asks_first() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1"]));
+    let News::Items(mut agents) = items(&["a2", "a3"]) else {
+        unreachable!()
+    };
+    agents[0].state = State::Working;
+    app.learn(0, AGENT, News::Items(agents));
+    press(&mut app, "ggdd");
+    assert!(app.question.is_some());
+    press(&mut app, "n");
+    assert_eq!(list(&app), ">a2 a3");
+    press(&mut app, "ddy");
+    assert_eq!(list(&app), ">a3");
+    press(&mut app, "dd");
+    assert!(app.question.is_none());
+    assert_eq!(list(&app), "");
+    // One that refuses is stopped only after a yes.
+    let agent = key(&app, AGENT, "a3");
+    app.stopped(&agent, false, Err("the prompt has unsent text".into()));
+    assert_eq!(list(&app), ">a3");
+    press(&mut app, "y");
+    assert_eq!(list(&app), "");
+
+    app.open(&key(&app, TERMINAL, "a1"));
+    app.command(&Command::ClosePane);
+    assert_eq!(show(&app), "a[a1]");
+    press(&mut app, "y");
+    assert_eq!(show(&app), "");
 }
 
 #[test]

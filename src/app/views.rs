@@ -7,12 +7,16 @@ use smelt_pty::{Exit, Terminal};
 
 use super::space::Key;
 
-/// How many stay connected.
-const MOST: usize = 12;
+/// How many stay connected. With the app itself, these are as many as `sshd`
+/// allows over one connection.
+pub const MOST: usize = 9;
 /// How long one may stay blank before it shows as it is.
 const BLANK: Duration = Duration::from_secs(1);
 /// How long to wait before connecting again.
 const RETRY: Duration = Duration::from_secs(1);
+/// How long a program may take to draw for a new size before the screen shows
+/// it as it is.
+const REDRAW: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Views {
@@ -27,6 +31,8 @@ pub struct View {
     before: Option<Terminal>,
     drawn: bool,
     opened: Instant,
+    /// When it got a size that it has not drawn for yet.
+    resized: Option<Instant>,
 }
 
 /// What became of the program that shows something.
@@ -50,6 +56,18 @@ impl View {
 
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    /// Whether the program has yet to show something.
+    pub fn is_blank(&self) -> bool {
+        !self.drawn && self.terminal.is_running()
+    }
+
+    /// Whether it will soon draw for its new size, so what it shows until then
+    /// is not worth a look.
+    fn is_adapting(&self) -> bool {
+        let resized = self.resized.filter(|at| at.elapsed() < REDRAW);
+        self.drawn && resized.is_some()
     }
 
     pub fn fate(&self) -> Fate {
@@ -90,14 +108,30 @@ impl Views {
             before,
             drawn: false,
             opened: Instant::now(),
+            resized: None,
         });
     }
 
-    /// Disconnects the ones used longest ago, but none that is visible.
-    pub fn trim(&mut self, visible: &[Key]) {
+    /// Gives the program that shows `key` its size. It starts with the first.
+    /// Returns whether it is about to draw for it.
+    pub fn resize(&mut self, key: &Key, (width, height): (u16, u16)) -> bool {
+        let Some(view) = self.views.iter_mut().find(|view| view.key == *key) else {
+            return false;
+        };
+        view.terminal.resize(width, height);
+        // One that never draws for its size only holds up the first frame.
+        view.resized = match view.terminal.awaits_redraw() {
+            true => view.resized.or_else(|| Some(Instant::now())),
+            false => None,
+        };
+        view.is_adapting()
+    }
+
+    /// Disconnects the ones used longest ago, but none of `kept`.
+    pub fn trim(&mut self, kept: &[Key]) {
         let mut extra = self.views.len().saturating_sub(MOST);
         self.views.retain(|view| {
-            let gone = extra > 0 && !visible.contains(&view.key);
+            let gone = extra > 0 && !kept.contains(&view.key);
             extra -= usize::from(gone);
             !gone
         });
@@ -108,20 +142,18 @@ impl Views {
         Some(self.views.remove(at))
     }
 
-    /// Notices the ones that have drawn. Returns whether any did for the first
-    /// time, and whether some still have not.
-    pub fn update(&mut self) -> (bool, bool) {
-        let (mut changed, mut waiting) = (false, false);
+    /// Notices the ones that have drawn. Returns whether some still have not.
+    pub fn update(&mut self) -> bool {
+        let mut waiting = false;
         for view in self.views.iter_mut().filter(|view| !view.drawn) {
             view.drawn = view.opened.elapsed() > BLANK && view.terminal.is_running()
                 || !view.terminal.snapshot().text().trim().is_empty();
             if view.drawn {
                 view.before = None;
             }
-            changed |= view.drawn;
-            waiting |= !view.drawn;
+            waiting |= !view.drawn && view.terminal.is_running();
         }
-        (changed, waiting)
+        waiting
     }
 
     /// Tells the program that shows `key` that it has the focus, and the others

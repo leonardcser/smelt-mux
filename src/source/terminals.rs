@@ -67,7 +67,7 @@ impl Source for Terminals {
         self.start(cwd)
     }
 
-    fn stop(&self, id: &str) -> Later<'_, Result<(), String>> {
+    fn stop(&self, id: &str, _now: bool) -> Later<'_, Result<(), String>> {
         let id = id.to_owned();
         Box::pin(async move { self.0.ask(&["terminal", "stop", &id]).await.map(drop) })
     }

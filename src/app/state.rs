@@ -93,6 +93,17 @@ impl Saved {
         Ok(std::fs::rename(staged, path)?)
     }
 
+    /// Closes the panes of some, with the windows and projects that leaves
+    /// empty.
+    pub fn close_panes(&mut self, closes: impl Fn(&Key) -> bool) {
+        for space in &mut self.spaces {
+            let keys = space.panes().map(|pane| pane.key.clone());
+            let gone: Vec<_> = keys.filter(|key| closes(key)).collect();
+            gone.iter().for_each(|key| space.remove(key));
+        }
+        self.spaces.retain(|space| !space.windows.is_empty());
+    }
+
     pub fn status(&self, key: &Key, item: &Item) -> Status {
         let marks = self.marks.get(&name(key)).copied().unwrap_or_default();
         let under_way = item.state.is_under_way();

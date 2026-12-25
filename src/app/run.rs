@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::clipboard::CopyToClipboard;
-use crossterm::event::{self, KeyboardEnhancementFlags};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, KeyboardEnhancementFlags};
 use crossterm::execute;
 use smelt_style::palette;
 use smelt_term::{Surface, TerminalSession, colors};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep, timeout};
 
-use super::draw::draw;
+use super::draw::{Frame, draw};
 use super::state::Saved;
 use super::{App, Msg};
 use crate::config::Config;
@@ -21,6 +21,10 @@ use crate::machine::Machine;
 
 /// The least time between two frames.
 const FRAME: Duration = Duration::from_millis(8);
+/// How long to wait for the rest of what a program draws in one go.
+const PART: Duration = Duration::from_millis(1);
+/// How often to look whether a frame that is held can be drawn.
+const HELD: Duration = Duration::from_millis(2);
 /// How often to draw when nothing happens, for the times in the list.
 const IDLE: Duration = Duration::from_secs(1);
 /// How often to ask what was used since.
@@ -33,7 +37,11 @@ pub async fn run(place: Option<String>) -> Result<()> {
     if let Some(place) = place {
         app.open_place(0, &place);
     }
-    palette::set_terminal(colors::query().colors.palette());
+    let known = colors::query();
+    palette::set_terminal(known.colors.palette());
+    for key in typed_early(&known.input) {
+        let _ = tell.send(Msg::Input(Event::Key(key)));
+    }
     let mut session = TerminalSession::builder()
         .buffer_capacity(128 * 1024)
         .focus_events(true)
@@ -84,21 +92,33 @@ async fn show<W: Write>(
     told: &mut UnboundedReceiver<Msg>,
 ) -> Result<()> {
     let mut surface = Surface::default();
+    let mut drawn = Instant::now();
+    let mut has_output = true;
     loop {
         let wait = app.settle();
-        draw(session, &mut surface, app)?;
-        let drawn = Instant::now();
-        let wait = wait.unwrap_or(IDLE).min(IDLE);
+        let frame = draw(session, &mut surface, app)?;
+        // A key changes nothing by itself. What the program does with it shows
+        // at once.
+        if frame == Frame::New || has_output {
+            drawn = Instant::now();
+        }
+        let wait = wait.unwrap_or(IDLE).min(match frame {
+            Frame::Held => HELD,
+            _ => IDLE,
+        });
+        has_output = false;
         let Ok(message) = timeout(wait, told.recv()).await else {
             continue;
         };
         let mut next = message;
         while let Some(message) = next {
+            let is_output = matches!(message, Msg::View(_));
+            has_output |= is_output;
             handle(app, &mut surface, message)?;
             next = told.try_recv().ok();
             if next.is_none() {
-                // What a program draws in one go often comes in parts.
-                let rest = FRAME.saturating_sub(drawn.elapsed());
+                let part = if is_output { PART } else { Duration::ZERO };
+                let rest = FRAME.saturating_sub(drawn.elapsed()).max(part);
                 next = timeout(rest, told.recv()).await.ok().flatten();
             }
             if drawn.elapsed() >= FRAME {
@@ -130,15 +150,9 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
             news,
         } => app.learn(machine, feed, news),
         Msg::View(event) => app.view_event(event),
-        Msg::Started {
-            machine,
-            feed,
-            cwd,
-            spot,
-            result,
-        } => app.started((machine, feed), cwd, spot, result),
+        Msg::Started(key, result) => app.started(&key, result),
         Msg::Revived(key, result) => app.revived(&key, result),
-        Msg::Stopped(key, result) => app.stopped(&key, result),
+        Msg::Stopped(key, now, result) => app.stopped(&key, now, result),
         Msg::Usage(machine, query, answer) => {
             let name = &app.stations[machine].machine.name;
             app.usage.update(name, &query, answer);
@@ -151,6 +165,26 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The keys in what was typed before the app read any. Nothing if some of it may
+/// be half of a longer sequence.
+fn typed_early(input: &[u8]) -> Vec<KeyEvent> {
+    let text = std::str::from_utf8(input).unwrap_or_default();
+    if text.contains('\x1b') {
+        return Vec::new();
+    }
+    let key = |c: char| match c {
+        '\r' | '\n' => KeyCode::Enter.into(),
+        '\t' => KeyCode::Tab.into(),
+        '\x7f' => KeyCode::Backspace.into(),
+        '\x01'..='\x1a' => {
+            let letter = char::from(c as u8 - 1 + b'a');
+            KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)
+        }
+        c => KeyCode::Char(c).into(),
+    };
+    text.chars().map(key).collect()
 }
 
 /// Asks a machine for all it used, and then for what is new.

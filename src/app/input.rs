@@ -11,7 +11,7 @@ use smelt_term::layout::SplitSize;
 use smelt_term::{SplitPane, Surface};
 
 use super::draw::PANES;
-use super::keys::{Command, Match};
+use super::keys::{Checkout, Command, Match};
 use super::rows::{Row, Tab};
 use super::space::{Direction, Key, Space};
 use super::usage::Period;
@@ -106,11 +106,16 @@ impl App {
     fn paste(&mut self, text: &str) {
         if let Some(popup) = &self.popup {
             popup.terminal.paste(text);
+        } else if self.question.is_some() {
+            self.answer_question(false);
         } else if let Some(prompt) = &mut self.prompt {
             prompt.text.push_str(text.trim());
         } else if let Some(finder) = &mut self.finder {
             finder.change(|query| query.push_str(text.trim()));
-        } else if let Some(view) = self.typing_into().and_then(|key| self.views.get(&key)) {
+        } else if let Some(key) = self.typing_into()
+            && !self.type_ahead(&key, Event::Paste(text.to_owned()))
+            && let Some(view) = self.views.get(&key)
+        {
             view.terminal().paste(text);
         }
     }
@@ -122,6 +127,8 @@ impl App {
             } else {
                 self.popup = None;
             }
+        } else if self.question.is_some() {
+            self.answer_question(key.code == KeyCode::Char('y'));
         } else if self.help {
             self.help = false;
         } else if self.prompt.is_some() {
@@ -134,6 +141,11 @@ impl App {
         }
     }
 
+    /// Whether keys are for the list, and not for what is typed.
+    pub fn is_in_list(&self) -> bool {
+        self.screen == Screen::List && !self.typing && self.finder.is_none()
+    }
+
     /// A key that may be part of a binding.
     fn stroke(&mut self, key: KeyEvent) {
         let is_ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
@@ -141,7 +153,7 @@ impl App {
             self.typing = false;
             return;
         }
-        let in_list = self.screen == Screen::List && !self.typing;
+        let in_list = self.is_in_list();
         if in_list && self.tab == Tab::Usage && self.strokes.is_empty() {
             let at = Period::EACH
                 .iter()
@@ -200,7 +212,10 @@ impl App {
                 self.strokes.clear();
                 if let Some(target) = self.typing_into().filter(|_| alone) {
                     let again = key.code == KeyCode::Enter && self.retry(&target);
-                    if let Some(view) = self.views.get(&target).filter(|_| !again) {
+                    if !again
+                        && !self.type_ahead(&target, Event::Key(key))
+                        && let Some(view) = self.views.get(&target)
+                    {
                         view.terminal().key(key);
                     }
                 }
@@ -260,17 +275,16 @@ impl App {
         match command {
             Command::NewWindow { at_end } => {
                 let spot = Spot::Window {
-                    machine: machine.clone(),
                     project: space.project.clone(),
                     at_end: *at_end,
                 };
                 let (_, cwd) = self.directory().unwrap_or((machine.clone(), dir));
-                self.start(Kind::Terminal, &machine, cwd, spot);
+                self.start(Kind::Terminal, &machine, (cwd, Checkout::Selected), spot);
             }
             Command::Split(direction) => {
                 if let (Some(key), Some((_, cwd))) = (target, self.directory()) {
                     let spot = Spot::Beside(key, *direction);
-                    self.start(Kind::Terminal, &machine, cwd, spot);
+                    self.start(Kind::Terminal, &machine, (cwd, Checkout::Selected), spot);
                 }
             }
             Command::SelectWindow(index) => space.select(*index),
@@ -295,13 +309,14 @@ impl App {
                 let panes = window.map(|window| window.panes.all());
                 let keys = panes.into_iter().flatten().map(|pane| pane.key.clone());
                 let keys = keys.collect();
-                self.close(keys);
+                self.ask_to_close("this window", keys);
             }
             Command::CloseProject => {
                 let keys = space.panes().map(|pane| pane.key.clone()).collect();
-                self.close(keys);
+                let project = space.project.clone();
+                self.ask_to_close(&project, keys);
             }
-            Command::ClosePane => self.close(target.into_iter().collect()),
+            Command::ClosePane => self.ask_to_close("this pane", target.into_iter().collect()),
             Command::BreakPane => space.break_out(),
             Command::Scroll => self.start_reading(),
             Command::Focus(direction) => self.focus_beside(*direction),
@@ -327,7 +342,7 @@ impl App {
     }
 
     /// Where the focused pane is, with its number in the layout.
-    fn focused_leaf(&self) -> Option<(smelt_term::PaintId, Rect)> {
+    pub fn focused_leaf(&self) -> Option<(smelt_term::PaintId, Rect)> {
         let window = self.space()?.window()?;
         let mut shown = window.shown().into_iter();
         let at = shown.position(|pane| pane.key == window.focus)?;
@@ -548,23 +563,32 @@ impl App {
     }
 
     fn stop_rows(&mut self) {
-        let mut closed = Vec::new();
+        let (mut stopped, mut closed) = (Vec::new(), Vec::new());
+        let mut names = Vec::new();
         for row in self.selected_rows() {
             match row {
-                Row::Agent(key) => self.stop(&key),
+                Row::Agent(key) => stopped.push(key),
                 Row::Space(space) => {
+                    names.push(self.saved.spaces[space].project.clone());
                     let panes = self.saved.spaces[space].panes();
                     closed.extend(panes.map(|pane| pane.key.clone()));
                 }
                 Row::Window(space, window) => {
-                    let panes = self.saved.spaces[space].windows[window].panes.all();
+                    let window = &self.saved.spaces[space].windows[window];
+                    names.push(self.window_name(window));
+                    let panes = window.panes.all();
                     closed.extend(panes.into_iter().map(|pane| pane.key.clone()));
                 }
                 _ => {}
             }
         }
         self.anchor = None;
-        self.close(closed);
+        if !stopped.is_empty() {
+            self.ask_to_stop(stopped);
+        }
+        if !closed.is_empty() {
+            self.ask_to_close(&names.join(", "), closed);
+        }
     }
 
     /// Goes to the next agent that wants the user to look.
@@ -832,6 +856,9 @@ impl App {
                 self.keep_sidebar();
             }
             return;
+        }
+        if matches!(event.kind, MouseEventKind::Down(_)) {
+            self.answer_question(false);
         }
         let up = matches!(event.kind, MouseEventKind::Up(_));
         if let Some(held) = self.pointer.held.clone() {

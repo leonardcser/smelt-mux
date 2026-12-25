@@ -10,8 +10,8 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 use smelt_term::layout::{Constraint, LayoutTree, PaintId};
 use smelt_term::{
-    Axis, DividerStyles, Grid, HitRegistry, LayoutStyle, ResolvedLayout, Surface, TerminalSession,
-    display_width,
+    Axis, Cell, DividerStyles, Grid, HitRegistry, LayoutStyle, ResolvedLayout, Surface,
+    TerminalSession, display_width,
 };
 
 use super::finder::{Candidate, Place, matched};
@@ -23,12 +23,11 @@ use super::{App, Ask, Hit, Link, Screen, Station};
 use crate::places;
 use crate::source::{Item, Kind, State};
 
-const HEADER: PaintId = PaintId(1);
-pub const LIST: PaintId = PaintId(2);
-const PREVIEW: PaintId = PaintId(3);
-const STATUS: PaintId = PaintId(4);
-const PAGE: PaintId = PaintId(5);
-const POPUP: PaintId = PaintId(6);
+pub const LIST: PaintId = PaintId(1);
+pub const PREVIEW: PaintId = PaintId(2);
+const STATUS: PaintId = PaintId(3);
+const PAGE: PaintId = PaintId(4);
+const POPUP: PaintId = PaintId(5);
 /// The first pane of the window in front.
 pub const PANES: u64 = 100;
 
@@ -62,16 +61,30 @@ fn fg(color: Color) -> Style {
     Style::new().fg(color)
 }
 
+/// What became of a frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    /// The one before stays, until the programs have drawn for their new sizes.
+    Held,
+    /// Nothing changed since the one before.
+    Same,
+    New,
+}
+
 pub fn draw<W: Write>(
     session: &mut TerminalSession<W>,
     surface: &mut Surface,
     app: &mut App,
-) -> io::Result<()> {
+) -> io::Result<Frame> {
     let (width, height) = session.size()?;
     if surface.terminal_size() != (width, height) {
         surface.set_terminal_size(width, height);
     }
     surface.set_layout(layout(app));
+    let shown = surface.resolve_layout();
+    if resize(app, &shown) {
+        return Ok(Frame::Held);
+    }
     let list = surface.paint_rect(LIST).map_or(0, |rect| rect.height);
     app.top = scrolled(app.rows.len(), app.cursor, list_rows(app, list), app.top);
     let mut hits = HitRegistry::new();
@@ -87,17 +100,63 @@ pub fn draw<W: Write>(
         ..LayoutStyle::default()
     };
     let (theme, active) = (Arc::clone(surface.theme()), surface.active_split());
-    let shown = surface.resolve_layout();
     let grid = surface.compositor_mut();
-    grid.render_with(session.writer(), |grid| {
+    let mut output = Output {
+        terminal: session.writer(),
+        is_used: false,
+    };
+    grid.render_with(&mut output, |grid| {
         shown.paint(grid, &theme, style, active, &mut |id, rect, grid| {
             painter.paint(id, &mut grid.slice_mut(rect));
         });
-        painter.edges(grid, &shown);
+        if let Some(window) = painter.app.space().and_then(Space::window) {
+            painter.mark_focus(grid, &shown, window);
+        }
     })?;
+    let frame = match output.is_used {
+        true => Frame::New,
+        false => Frame::Same,
+    };
     app.layout = shown;
     app.hits = hits;
-    Ok(())
+    Ok(frame)
+}
+
+/// Gives the programs in view their sizes. Returns whether one is about to draw
+/// for a new one.
+fn resize(app: &mut App, layout: &ResolvedLayout) -> bool {
+    let window = app.space().and_then(Space::window);
+    let panes = window.map_or_else(Vec::new, Window::shown);
+    let shown = layout.leaves().filter_map(|(id, rect)| {
+        let key = match id {
+            PREVIEW => app.target()?,
+            PaintId(id) => {
+                let at = id.checked_sub(PANES)?;
+                panes.get(at as usize)?.key.clone()
+            }
+        };
+        Some((key, (rect.width, rect.height)))
+    });
+    let shown: Vec<_> = shown.collect();
+    let adapting = shown.iter().map(|(key, size)| app.views.resize(key, *size));
+    adapting.fold(false, |some, one| some | one)
+}
+
+/// Notices whether anything is written to the terminal.
+struct Output<'a, W> {
+    terminal: &'a mut W,
+    is_used: bool,
+}
+
+impl<W: Write> Write for Output<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.is_used |= !bytes.is_empty();
+        self.terminal.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.terminal.flush()
+    }
 }
 
 fn layout(app: &App) -> LayoutTree {
@@ -115,7 +174,7 @@ fn layout(app: &App) -> LayoutTree {
         let (list, preview) = (LayoutTree::leaf(LIST), LayoutTree::leaf(PREVIEW));
         LayoutTree::split(app.sidebar.clone(), list, preview)
     };
-    LayoutTree::vbox(vec![row(HEADER), fill(body), row(STATUS)])
+    LayoutTree::vbox(vec![fill(body), row(STATUS)])
 }
 
 /// The first row to show, so `cursor` is in view.
@@ -151,7 +210,6 @@ struct Painter<'a> {
 impl Painter<'_> {
     fn paint(&mut self, id: PaintId, slice: &mut GridSlice<'_>) {
         match id {
-            HEADER => self.header(slice),
             LIST if self.app.finder.is_some() => self.finder(slice),
             LIST => self.list(slice),
             PREVIEW => {
@@ -174,24 +232,6 @@ impl Painter<'_> {
         }
     }
 
-    fn header(&mut self, slice: &mut GridSlice<'_>) {
-        slice.rule_h(0, fg(RULE));
-        let mut col = 1;
-        for tab in Tab::EACH {
-            let is_shown = !self.app.help && self.app.tab == tab;
-            col = self.pill(slice, (col, 0), tab.label(), is_shown, Hit::Tab(tab));
-        }
-        let machine = self.app.target().map(|key| key.machine);
-        let station = machine.and_then(|name| self.app.station(&name));
-        let station = station.unwrap_or(&self.app.stations[0]);
-        let load = load(station, 0);
-        let width: u16 = load.iter().map(|(text, _)| display_width(text)).sum();
-        let at = slice.width().saturating_sub(width + 1);
-        if at > col && self.app.tab != Tab::Usage && !self.app.help {
-            put_all(slice, at, 0, &load, None);
-        }
-    }
-
     /// One of several to choose from, raised if it is the one that shows.
     fn pill(
         &mut self,
@@ -201,9 +241,11 @@ impl Painter<'_> {
         is_shown: bool,
         hit: Hit,
     ) -> u16 {
+        // On the status line it keeps the color behind it.
+        let base = slice.cell(col, row).map_or_else(Style::new, Cell::style);
         let style = match is_shown {
             true => fg(Color::White).bg(RAISED).bold(),
-            false => fg(DIM),
+            false => base.fg(DIM),
         };
         let end = slice.put_str(col, row, &format!(" {label} "), style);
         let place = Rect::new(col, row, end.saturating_sub(col), 1);
@@ -249,22 +291,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Joins the dividers with the line of the header, and marks the ones
-    /// around the focused pane.
-    fn edges(&self, grid: &mut Grid, layout: &ResolvedLayout) {
-        for split in layout.splits() {
-            let line = split.divider.rect;
-            let above = line.y.saturating_sub(1);
-            if line.y == 1 && split.split.axis() == Axis::Horizontal {
-                let mut cell = grid.slice_mut(Rect::new(line.x, above, 1, 1));
-                cell.set(0, 0, '┬', fg(RULE));
-            }
-        }
-        if let Some(window) = self.app.space().and_then(Space::window) {
-            self.mark_focus(grid, layout, window);
-        }
-    }
-
+    /// Marks the dividers around the focused pane.
     fn mark_focus(&self, grid: &mut Grid, layout: &ResolvedLayout, window: &Window) {
         let shown = window.shown();
         let at = shown.iter().position(|pane| pane.key == window.focus);
@@ -456,6 +483,15 @@ impl Painter<'_> {
             }
             return;
         }
+        if let Some(question) = &app.question {
+            let text = shorten(&question.text, slice.width().saturating_sub(24));
+            let col = slice.put_str(1, 0, &text, bar.fg(AGENT).bold()) + 2;
+            let col = slice.put_str(col, 0, "y", bar.fg(Color::White).bold());
+            let col = slice.put_str(col, 0, " yes  ", bar.fg(DIM));
+            let col = slice.put_str(col, 0, "any key", bar.fg(Color::White).bold());
+            slice.put_str(col, 0, " no", bar.fg(DIM));
+            return;
+        }
         if let Some(prompt) = &app.prompt {
             let (text, hint) = match prompt.ask {
                 Ask::WindowName => ("rename window", "empty for its own name"),
@@ -477,28 +513,51 @@ impl Painter<'_> {
             return;
         }
         let in_front = app.screen == Screen::Front && !app.help;
-        let col = match app.space().filter(|_| in_front) {
-            Some(space) => self.windows(slice, space),
-            None => {
-                let (text, color) = match (&app.finder, app.typing, app.anchor) {
-                    _ if app.help => ("keys", Color::White),
-                    (Some(_), ..) => ("find", Color::White),
-                    (_, true, _) => ("typing", Color::Green),
-                    (.., Some(_)) => ("select", Color::Yellow),
-                    _ => (app.tab.label(), Color::White),
-                };
-                badge(slice, text, color)
-            }
+        let mode = match (&app.finder, app.typing, app.anchor) {
+            _ if app.help => Some(("keys", Color::White)),
+            (Some(_), ..) => Some(("find", Color::White)),
+            (_, true, _) => Some(("typing", Color::Green)),
+            (.., Some(_)) => Some(("select", Color::Yellow)),
+            _ => None,
         };
-        let right = self.right_side();
-        let width: u16 = right.iter().map(|(text, _)| display_width(text)).sum();
-        let at = slice.width().saturating_sub(width + 1);
+        let col = match (app.space().filter(|_| in_front), mode) {
+            (Some(space), _) => self.windows(slice, space),
+            (None, Some((text, color))) => badge(slice, text, color),
+            (None, None) => Tab::EACH.into_iter().fold(0, |col, tab| {
+                let is_shown = app.tab == tab;
+                self.pill(slice, (col, 0), tab.label(), is_shown, Hit::Tab(tab))
+            }),
+        };
         if let Some(message) = &app.message {
-            let text = shorten(message, slice.width().saturating_sub(col + 1));
-            slice.put_str(col, 0, &text, bar.fg(AGENT));
-        } else if at > col {
-            put_all(slice, at, 0, &right, Some(BAR));
+            let text = shorten(message, slice.width().saturating_sub(col + 2));
+            slice.put_str(col + 1, 0, &text, bar.fg(AGENT));
+            return;
         }
+        // The load makes room for the hints first.
+        let hints = self.hints();
+        let mut all = self.load();
+        all.extend(hints.iter().cloned());
+        for parts in [all, hints] {
+            let width: u16 = parts.iter().map(|(text, _)| display_width(text)).sum();
+            let at = slice.width().saturating_sub(width + 1);
+            if at > col {
+                put_all(slice, at, 0, &parts, Some(BAR));
+                return;
+            }
+        }
+    }
+
+    /// How busy the machine is that the user looks at.
+    fn load(&self) -> Vec<(String, Style)> {
+        let app = self.app;
+        if app.help || app.finder.is_some() || app.screen == Screen::List && app.tab == Tab::Usage {
+            return Vec::new();
+        }
+        let machine = app.target().map(|key| key.machine);
+        let station = machine.and_then(|name| app.station(&name));
+        let mut parts = measures(station.unwrap_or(&app.stations[0]), 0, 80);
+        parts.push(("   ".into(), Style::new()));
+        parts
     }
 
     /// The windows of the project in front.
@@ -550,7 +609,7 @@ impl Painter<'_> {
     }
 
     /// Hints, and how many agents want something.
-    fn right_side(&self) -> Vec<(String, Style)> {
+    fn hints(&self) -> Vec<(String, Style)> {
         let app = self.app;
         let mut parts = Vec::new();
         let mut hint = |key: &str, about: &str| {
@@ -599,7 +658,7 @@ impl Painter<'_> {
     /// The bindings that may follow the keys so far.
     fn next_keys(&self, slice: &mut GridSlice<'_>, mut col: u16) {
         let app = self.app;
-        let in_list = app.screen == Screen::List && !app.typing;
+        let in_list = app.is_in_list();
         let end = slice.width();
         for binding in app.keys.after(in_list, &app.strokes) {
             let keys = label(&binding.strokes[app.strokes.len()..]);
@@ -696,7 +755,7 @@ impl App {
     }
 
     /// The name the user gave a window, or that of what has the focus in it.
-    fn window_name(&self, window: &Window) -> String {
+    pub fn window_name(&self, window: &Window) -> String {
         if let Some(name) = &window.name {
             return name.clone();
         }
@@ -871,6 +930,11 @@ fn glyph(item: &Item, status: Status, selected: bool) -> (char, Color) {
 /// How busy a machine is, after its name in at least `width` cells. The numbers
 /// take the same room whatever they are.
 fn load(station: &Station, width: u16) -> Vec<(String, Style)> {
+    measures(station, width, 0)
+}
+
+/// The same, but the disk only once it is `disk_from` percent full.
+fn measures(station: &Station, width: u16, disk_from: u8) -> Vec<(String, Style)> {
     let color = station.color.unwrap_or(QUIET);
     let name = &station.machine.name;
     let gap = width.saturating_sub(display_width(name)).into();
@@ -886,6 +950,9 @@ fn load(station: &Station, width: u16) -> Vec<(String, Style)> {
             80.. => fg(Color::Yellow),
             _ => fg(QUIET),
         };
+        if name == "disk" && used < disk_from {
+            continue;
+        }
         parts.push((format!(" {name}"), fg(DIM)));
         parts.push((format!(" {used:>3}% "), style));
     }
