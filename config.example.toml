@@ -5,6 +5,10 @@
 # itself out.
 machines = ["dev"]
 
+# The ones whose agents may message the agents here while smelt-mux runs. They
+# see which agents run here, and can do nothing else.
+# messages_from = ["dev"]
+
 # prefix = "<C-a>"
 
 # The directories the finder offers, besides agents and projects.

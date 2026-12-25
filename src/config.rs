@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::machine::Machine;
@@ -14,6 +14,8 @@ use crate::machine::Machine;
 pub struct Config {
     /// The other machines, by the names `ssh` knows them by.
     pub machines: Vec<String>,
+    /// The ones whose agents may message the agents here while the app runs.
+    pub messages_from: Vec<String>,
     /// The key that starts the ones for windows and splits.
     pub prefix: Option<String>,
     /// Keys that work in front of every program, and what they do.
@@ -66,7 +68,15 @@ impl Config {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             text => text.with_context(|| path.display().to_string())?,
         };
-        toml::from_str(&text).with_context(|| path.display().to_string())
+        let config: Self = toml::from_str(&text).with_context(|| path.display().to_string())?;
+        let mut heard = config.messages_from.iter();
+        if let Some(name) = heard.find(|name| !config.machines.contains(name)) {
+            bail!(
+                "{}: messages_from has {name}, machines does not",
+                path.display()
+            );
+        }
+        Ok(config)
     }
 }
 

@@ -93,6 +93,8 @@ pub enum Msg {
     Stopped(Key, bool, Result<(), String>),
     Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
     Places(usize, Vec<String>),
+    /// Something that the user should know.
+    Say(String),
     /// The main checkout there, to do something in.
     Main(usize, Job, Result<String, String>),
 }

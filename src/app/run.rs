@@ -18,6 +18,7 @@ use super::state::Saved;
 use super::{App, Msg};
 use crate::config::Config;
 use crate::machine::Machine;
+use crate::share;
 
 /// The least time between two frames.
 const FRAME: Duration = Duration::from_millis(8);
@@ -33,7 +34,9 @@ const USAGE: Duration = Duration::from_secs(60);
 /// Runs the app, and shows the directory `place` in it if there is one.
 pub async fn run(place: Option<String>) -> Result<()> {
     let (tell, mut told) = mpsc::unbounded_channel();
-    let mut app = App::new(Config::load()?, Saved::load()?, tell.clone())?;
+    let config = Config::load()?;
+    let messages_from = config.messages_from.clone();
+    let mut app = App::new(config, Saved::load()?, tell.clone())?;
     if let Some(place) = place {
         app.open_place(0, &place);
     }
@@ -79,6 +82,16 @@ pub async fn run(place: Option<String>) -> Result<()> {
             });
         }
         tokio::spawn(add_up(at, station.machine.clone(), tell.clone()));
+    }
+    if let Some((here, others)) = app.stations.split_first() {
+        for other in others {
+            if messages_from.contains(&other.machine.name) {
+                let (here, other) = (here.machine.clone(), other.machine.clone());
+                let tell = tell.clone();
+                let tell = move |error| drop(tell.send(Msg::Say(error)));
+                tokio::spawn(share::keep(here, other, tell));
+            }
+        }
     }
     let result = show(&mut session, &mut app, &mut told).await;
     let saved = app.saved.save();
@@ -158,7 +171,7 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
             app.usage.update(name, &query, answer);
         }
         Msg::Main(machine, job, Ok(path)) => app.work_in(machine, job, path),
-        Msg::Main(_, _, Err(error)) => app.message = Some(error),
+        Msg::Main(_, _, Err(error)) | Msg::Say(error) => app.message = Some(error),
         Msg::Places(machine, places) => {
             app.stations[machine].places = places;
             app.offer_places();

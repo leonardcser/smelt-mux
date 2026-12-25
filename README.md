@@ -154,6 +154,32 @@ smelt-mux terminal start --name server -- "npm run dev"
 [`skills/smelt-mux`](skills/smelt-mux/SKILL.md) teaches them. Copy or link it
 into `~/.config/smelt/skills`.
 
+### Agents that message each other
+
+With the [peers plugin](https://github.com/leonardcser/smelt/blob/smelt-mux/docs/docs/extend/bundled-plugins.md#peers)
+of smelt, agents find and message each other, also on other machines. Your
+machine reaches the others with `ssh`, but they may not reach yours. Let them
+message the agents on it in `~/.config/smelt-mux/config.toml`:
+
+```toml
+machines = ["dev"]
+messages_from = ["dev"]
+```
+
+While smelt-mux runs, agents on `dev` then see which agents run on your machine
+and can message them. They cannot do anything else, and your machine opens no
+port. List it on `dev` by its host name, in `~/.config/smelt/init.lua`:
+
+```lua
+require("smelt.plugins.peers").setup({ hosts = { "macbook" }, name = "dev" })
+```
+
+And on your machine, so its agents can answer:
+
+```lua
+require("smelt.plugins.peers").setup({ hosts = { "dev" }, name = "macbook" })
+```
+
 ## How it works
 
 ```mermaid

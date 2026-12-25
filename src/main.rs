@@ -8,6 +8,7 @@ mod machine;
 mod open;
 mod places;
 mod report;
+mod share;
 mod source;
 mod terminal;
 

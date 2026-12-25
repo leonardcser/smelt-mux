@@ -1023,7 +1023,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smelt-ansi"
 version = "0.6.0"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "smelt-style",
 ]
@@ -1031,7 +1031,7 @@ dependencies = [
 [[package]]
 name = "smelt-control"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "libc",
  "ring",
@@ -1048,7 +1048,7 @@ dependencies = [
 [[package]]
 name = "smelt-jsonrpc"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1080,7 +1080,7 @@ dependencies = [
 [[package]]
 name = "smelt-paths"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "dirs",
  "libc",
@@ -1090,7 +1090,7 @@ dependencies = [
 [[package]]
 name = "smelt-protocol"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1103,7 +1103,7 @@ dependencies = [
 [[package]]
 name = "smelt-pty"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "alacritty_terminal",
  "crossterm",
@@ -1117,7 +1117,7 @@ dependencies = [
 [[package]]
 name = "smelt-style"
 version = "0.7.0"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -1126,7 +1126,7 @@ dependencies = [
 [[package]]
 name = "smelt-term"
 version = "0.11.1"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "crossterm",
  "libc",
@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "smelt-text"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "similar",
  "smelt-style",
@@ -1148,7 +1148,7 @@ dependencies = [
 [[package]]
 name = "smelt-worktree"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#19716f9aa18652746a327013da908024d963b1de"
+source = "git+https://github.com/leonardcser/smelt?branch=smelt-mux#74bdcc7c014768b124f9dadfb313ffe21ea31199"
 dependencies = [
  "sha2",
  "smelt-paths",
