@@ -506,12 +506,7 @@ impl App {
         let items = match news {
             News::Machine(load, home, builds) => {
                 (station.load, station.home) = (Some(load), home);
-                let builds = Some(builds);
-                if station.builds != builds {
-                    station.builds = builds;
-                    let others = self.other_builds().into_iter().next();
-                    self.message = others.or(self.message.take());
-                }
+                station.builds = Some(builds);
                 if let Some((at, path)) = self.awaited.take_if(|(at, _)| *at == machine) {
                     self.open_directory(at, path);
                 }

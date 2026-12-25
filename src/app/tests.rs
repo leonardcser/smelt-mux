@@ -429,10 +429,6 @@ fn a_machine_with_another_build_is_told_until_it_has_the_same() {
     assert_eq!(app.other_builds(), [""; 0]);
     app.learn(0, TERMINAL, machine_news("2"));
     assert_eq!(app.other_builds(), ["box has smelt 1, here is 2"]);
-    assert_eq!(app.message.take(), app.other_builds().pop());
-    // It is said once, and stays in the list.
-    app.learn(1, TERMINAL, machine_news("1"));
-    assert_eq!(app.message, None);
     app.learn(1, TERMINAL, machine_news("2"));
     assert_eq!(app.other_builds(), [""; 0]);
 }
