@@ -1,15 +1,17 @@
 //! The terminals of a machine, as the smelt-mux there runs them.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use smelt_pty::Terminal;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::time::sleep;
 
+use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, New, News, Size, Source, State};
 use crate::machine::Machine;
 use crate::report::Line;
@@ -18,9 +20,9 @@ use crate::terminal::{Answer, Ask, Record};
 /// How long to wait before asking a machine again that did not answer.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// How long to wait before replacing a warm shell that ended while it waited, so
-/// one that cannot run is not started over and over.
-const REPLACE: Duration = Duration::from_secs(10);
+/// How old a warm shell may get, as it does not know what changed in the config
+/// of the user since.
+const FRESH: Duration = Duration::from_secs(300);
 
 /// The name of one that has no other.
 const SHELL: &str = "shell";
@@ -110,8 +112,8 @@ impl Terminals {
     pub fn new(machine: Machine) -> Self {
         let helpers = Helpers {
             machine: machine.clone(),
-            spare: Arc::default(),
-            warm: Arc::default(),
+            spare: Arc::new(Ready::new(Duration::MAX)),
+            warm: Arc::new(Ready::new(FRESH)),
         };
         Self { machine, helpers }
     }
@@ -132,6 +134,7 @@ impl Terminals {
             Ok(child) => child,
             Err(error) => return error.to_string(),
         };
+        let mut known = HashSet::new();
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             // A login shell may print something first.
@@ -139,6 +142,12 @@ impl Terminals {
                 Ok(Line::Report(report)) => {
                     self.helpers.prepare();
                     tell(News::Machine(report.load, report.home, report.builds));
+                    let ids = report.terminals.iter().map(|it| it.id.clone());
+                    let before = std::mem::replace(&mut known, ids.collect());
+                    if !before.is_subset(&known) {
+                        // One that ended may have left its history for the next.
+                        self.helpers.warm.dismiss();
+                    }
                     let terminals = report.terminals.into_iter();
                     tell(News::Items(terminals.map(item).collect()));
                 }
@@ -157,15 +166,20 @@ impl Terminals {
 #[derive(Clone)]
 struct Helpers {
     machine: Machine,
-    spare: Arc<Mutex<Option<Helper>>>,
-    warm: Arc<Mutex<Option<Warm>>>,
+    spare: Arc<Ready<Helper>>,
+    warm: Arc<Ready<Warm>>,
 }
 
 /// One with a shell that has loaded the config of the user in `cwd`.
 struct Warm {
     cwd: PathBuf,
-    since: Instant,
     helper: Helper,
+}
+
+impl Waits for Warm {
+    fn runs(&mut self) -> bool {
+        self.helper.runs()
+    }
 }
 
 struct Helper {
@@ -175,56 +189,39 @@ struct Helper {
 }
 
 impl Helpers {
-    fn spare(&self) -> MutexGuard<'_, Option<Helper>> {
-        self.spare.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Lets one wait, unless one does.
     fn prepare(&self) {
-        let mut spare = self.spare();
-        if !spare.as_mut().is_some_and(Helper::runs) {
-            *spare = Helper::spawn(&self.machine, &[]).ok();
-        }
-    }
-
-    fn warm(&self) -> MutexGuard<'_, Option<Warm>> {
-        self.warm.lock().unwrap_or_else(PoisonError::into_inner)
+        let new = || Helper::spawn(&self.machine, &[]).ok();
+        self.spare.prepare(|_| true, new);
     }
 
     /// Has a shell ready in `cwd`, and in no other directory.
     fn warm_up(&self, cwd: &str, (columns, rows): Size) {
-        let mut warm = self.warm();
-        let is_ready = |warm: &mut Warm| {
-            let is_recent = warm.since.elapsed() < REPLACE;
-            warm.cwd == Path::new(cwd) && (is_recent || warm.helper.runs())
+        let new = || {
+            let (columns, rows) = (columns.to_string(), rows.to_string());
+            let shell = ["--shell", cwd, "--size", &columns, &rows];
+            let helper = Helper::spawn(&self.machine, &shell).ok()?;
+            Some(Warm {
+                cwd: cwd.into(),
+                helper,
+            })
         };
-        if warm.as_mut().is_some_and(is_ready) {
-            return;
-        }
-        let (columns, rows) = (columns.to_string(), rows.to_string());
-        let shell = ["--shell", cwd, "--size", &columns, &rows];
-        let helper = Helper::spawn(&self.machine, &shell);
-        *warm = helper.ok().map(|helper| Warm {
-            cwd: cwd.into(),
-            since: Instant::now(),
-            helper,
-        });
+        self.warm.prepare(|warm| warm.cwd == Path::new(cwd), new);
     }
 
     fn dismiss(&self) {
-        *self.spare() = None;
-        *self.warm() = None;
+        self.spare.dismiss();
+        self.warm.dismiss();
     }
 
     /// The best one for `ask` that waits.
     fn take(&self, ask: &Ask) -> Option<Helper> {
         let warm = match ask {
-            Ask::Start(cwd, _) => self.warm().take_if(|warm| warm.cwd == *cwd),
+            Ask::Start(cwd, _) => self.warm.take(|warm| warm.cwd == *cwd),
             Ask::Attach(_) => None,
         };
         let warm = warm.map(|warm| warm.helper);
-        let ready = warm.and_then(|mut helper| helper.runs().then_some(helper));
-        ready.or_else(|| self.spare().take_if(Helper::runs))
+        warm.or_else(|| self.spare.take(|_| true))
     }
 
     /// The ID of the terminal, and the stream it talks over.
@@ -249,6 +246,12 @@ impl Helpers {
     }
 }
 
+impl Waits for Helper {
+    fn runs(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
 impl Helper {
     fn spawn(machine: &Machine, options: &[&str]) -> Result<Self, String> {
         let mut command = machine.command(&[&["terminal", "attach"], options].concat())?;
@@ -264,10 +267,6 @@ impl Helper {
             output: BufReader::new(child.stdout.take().expect("piped")),
             child,
         })
-    }
-
-    fn runs(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
     }
 
     async fn ask(&mut self, ask: &Ask) -> Answer {

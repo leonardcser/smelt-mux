@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use smelt_control::Start;
@@ -11,6 +10,7 @@ use smelt_control::public_status::{PublicReason, PublicState, PublicStatus};
 use smelt_pty::{Command, Terminal};
 use tokio::time::{Instant, sleep, timeout_at};
 
+use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, New, News, Plan, Size, Source, State};
 use crate::machine::Machine;
 
@@ -20,23 +20,20 @@ const RETRY: Duration = Duration::from_secs(3);
 /// How long a session may be gone while it restarts.
 const RESTART: Duration = Duration::from_secs(2);
 
-/// How long to wait before replacing a preview that ended while it waited, so
-/// one that cannot run is not started over and over.
-const REPLACE: Duration = Duration::from_secs(10);
-
 /// The name of a session until it has one.
 const NEW: &str = "new-session";
 
 pub struct Smelt {
     machine: Machine,
-    spare: Mutex<Option<Spare>>,
+    /// A preview of the session that starts next. It has loaded the config of the
+    /// user and connected to the machine.
+    spare: Ready<Plan>,
 }
 
-/// A preview of the session that starts next. It has loaded the config of the
-/// user and connected to the machine.
-struct Spare {
-    plan: Plan,
-    since: Instant,
+impl Waits for Plan {
+    fn runs(&mut self) -> bool {
+        self.terminal.is_running()
+    }
 }
 
 impl Source for Smelt {
@@ -88,24 +85,12 @@ impl Source for Smelt {
     }
 
     fn prepare(&self, (width, height): Size, _: Option<&str>, events: Events) {
-        let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
-        let waits =
-            |spare: &Spare| spare.plan.terminal.is_running() || spare.since.elapsed() < REPLACE;
-        if !spare.as_ref().is_some_and(waits) {
-            *spare = Some(Spare {
-                plan: self.new_plan(events),
-                since: Instant::now(),
-            });
-        }
-        if let Some(spare) = &*spare {
-            spare.plan.terminal.resize(width, height);
-        }
+        self.spare.prepare(|_| true, || Some(self.new_plan(events)));
+        self.spare.look(|plan| plan.terminal.resize(width, height));
     }
 
     fn plan(&self, events: Events) -> Option<Plan> {
-        let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
-        let spare = spare.take().map(|spare| spare.plan);
-        let ready = spare.filter(|plan| plan.terminal.is_running());
+        let ready = self.spare.take(|_| true);
         Some(ready.unwrap_or_else(|| self.new_plan(events)))
     }
 
@@ -181,7 +166,7 @@ impl Smelt {
     pub fn new(machine: Machine) -> Self {
         Self {
             machine,
-            spare: Mutex::default(),
+            spare: Ready::new(Duration::MAX),
         }
     }
 

@@ -2,6 +2,7 @@
 //! machine and can list, show, start and stop them. The app needs nothing else,
 //! so agents of another program are one more source.
 
+mod ready;
 mod smelt;
 mod terminals;
 

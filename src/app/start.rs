@@ -195,20 +195,14 @@ impl App {
     /// It has an ID and a directory now, or failed to start.
     pub fn started(&mut self, key: &Key, result: Result<(New, String), String>) {
         let beginning = self.starting.remove(key);
-        let typed = self.typed.remove(key);
-        let guessed = self.guessed.remove(key);
         let is_open = self.panes().any(|pane| pane.key == *key);
-        // What was typed into one that shows already is worth another try.
-        let planned = beginning.filter(|beginning| beginning.key.is_some());
         match result {
-            Err(error) if is_open && planned.is_some() => {
+            // What was typed there is worth another try.
+            Err(error) if is_open => {
                 self.failed.insert(key.clone(), error);
-                self.unstarted.extend(planned.map(|it| (key.clone(), it)));
+                self.unstarted.extend(beginning.map(|it| (key.clone(), it)));
             }
-            Err(error) => {
-                self.message = Some(format!("{}: {error}", key.machine));
-                self.drop_pane(key);
-            }
+            Err(error) => self.message = Some(format!("{}: {error}", key.machine)),
             Ok((New { id, terminal }, cwd)) => {
                 let new = Key { id, ..key.clone() };
                 if !self.items.contains_key(&new) {
@@ -224,10 +218,6 @@ impl App {
                             pane.cwd.clone_from(&cwd);
                         }
                     }
-                    if guessed {
-                        self.guessed.insert(new.clone());
-                    }
-                    self.typed.extend(typed.map(|typed| (new.clone(), typed)));
                     self.correct_guess(&new);
                 } else if self.kind(&new) == Some(Kind::Terminal) {
                     // Its pane was closed, which ends a terminal.

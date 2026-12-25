@@ -662,6 +662,12 @@ impl App {
         for space in &mut self.saved.spaces {
             space.rename(old, new);
         }
+        if let Some(typed) = self.typed.remove(old) {
+            self.typed.insert(new.clone(), typed);
+        }
+        if self.guessed.remove(old) {
+            self.guessed.insert(new.clone());
+        }
         self.unsaved = true;
     }
 
@@ -681,9 +687,6 @@ impl App {
         let new = Key { id, ..key.clone() };
         self.rename(key, &new);
         self.views.remove(key);
-        if let Some(typed) = self.typed.remove(key) {
-            self.typed.insert(new.clone(), typed);
-        }
         self.stopping.remove(&new);
         if !self.items.contains_key(&new) {
             self.fresh.insert(new);
@@ -696,6 +699,7 @@ impl App {
         self.views.remove(key);
         self.failed.remove(key);
         self.unstarted.remove(key);
+        self.guessed.remove(key);
         self.typed.remove(key);
         self.saved.close_panes(|pane| pane == key);
         self.unsaved = true;
@@ -1269,7 +1273,8 @@ impl App {
         let status = self.layout.leaf_rect(draw::STATUS)?;
         let size = (status.width, status.y);
         for station in &self.stations {
-            let stay = self.stay.as_ref().filter(|_| rest.is_none());
+            let stay = self.stay.as_ref();
+            let stay = stay.filter(|_| rest.is_none() && self.focused);
             let cwd = stay.filter(|((machine, _), _)| *machine == station.machine.name);
             let cwd = cwd.map(|((_, cwd), _)| cwd.as_str());
             for feed in station.feeds.iter().filter(|feed| feed.link == Link::Up) {

@@ -264,7 +264,13 @@ async fn a_directory_opens_as_the_project_it_turns_out_to_be_in() {
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
 
     app.open_place(0, "/c1");
-    app.started(&starting(&app), Err("no room".into()));
+    let failed = starting(&app);
+    app.started(&failed, Err("no room".into()));
+    let trouble = app.trouble(&failed);
+    assert_eq!(trouble.as_deref(), Some("no room - enter tries again"));
+    app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
+    assert!(app.starting.contains_key(&failed));
+    app.drop_pane(&failed);
     assert_eq!(show(&app), "a[a1] b[b1]");
 }
 

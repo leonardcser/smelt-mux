@@ -68,9 +68,9 @@ more `smelt` running for every machine it is connected to.
 
 A new terminal is ready at once too. When you stay somewhere for half a second,
 a shell loads your config in that directory, and the next terminal there gets
-it. There is one for each machine. It is in no list and ends with the app. Such
-a shell read your config before you opened it, so for a change of the config to
-show, open a second one.
+it. There is one for each machine. It is in no list and ends with the app. A
+fresh one replaces it when another terminal ends and after five minutes, so only
+a change of your config since then may be missing in it.
 
 Closing asks first when something still runs there: a terminal ends with its
 pane, and an agent runs on. `y` closes it, any other key does not.
