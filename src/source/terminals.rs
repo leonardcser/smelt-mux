@@ -250,7 +250,7 @@ async fn last_line(errors: Option<ChildStderr>) -> String {
 
 fn item(record: Record) -> Item {
     let line = record.command.join(" ");
-    let name = [record.name.unwrap_or_default(), record.title, line]
+    let name = [record.name.unwrap_or_default(), record.program, line]
         .into_iter()
         .find(|name| !name.is_empty());
     Item {

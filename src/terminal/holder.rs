@@ -35,6 +35,7 @@ pub async fn run(id: String, start: Start) -> Result<()> {
         name: start.name,
         title: String::new(),
         command: start.command,
+        program: String::new(),
         created_at_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
         exit: None,
         id,

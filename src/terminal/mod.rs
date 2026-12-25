@@ -4,6 +4,7 @@
 //! A terminal has three files in a private directory: its record, a lock that
 //! its process holds for as long as it lives, and the socket.
 
+mod foreground;
 mod holder;
 
 use std::fs::{self, File, TryLockError};
@@ -47,6 +48,9 @@ pub struct Record {
     pub title: String,
     /// The program and its arguments, or nothing for a shell.
     pub command: Vec<String>,
+    /// The program in front, which whoever lists the terminals finds out.
+    #[serde(default)]
+    pub program: String,
     pub created_at_ms: u64,
     /// How its program ended. A shell takes its terminal with it.
     #[serde(default)]
@@ -217,7 +221,10 @@ pub fn list() -> Result<Vec<Record>> {
         else {
             continue;
         };
-        records.extend(Files::of(id)?.read()?);
+        if let Some(mut record) = Files::of(id)?.read()? {
+            record.program = foreground::program(record.pid).unwrap_or_default();
+            records.push(record);
+        }
     }
     records.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
     Ok(records)

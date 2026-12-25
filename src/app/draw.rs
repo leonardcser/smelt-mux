@@ -50,6 +50,8 @@ const WORKTREE: Color = rgb(170, 100, 30);
 const COST: Color = rgb(74, 170, 110);
 const MATCH: Color = rgb(255, 140, 0);
 
+/// The cells that the name of a window may take on the status line.
+const WINDOW: u16 = 20;
 /// Marks a window without an agent.
 const TERMINAL: char = '>';
 /// Marks an agent that does not run, and does once someone looks at it.
@@ -576,7 +578,8 @@ impl Painter<'_> {
         parts
     }
 
-    /// The windows of the project in front. They have names only if all fit.
+    /// The windows of the project in front. One with an agent shows how it
+    /// is, one with a terminal its program, and both the name the user gave them.
     fn windows(&mut self, slice: &mut GridSlice<'_>, space: &Space) -> u16 {
         let badge = Style::new().bg(BADGE).bold();
         let mut col = slice.put_str(0, 0, " ", badge);
@@ -586,13 +589,7 @@ impl Painter<'_> {
         }
         let project = format!("{} ", space.project);
         col = slice.put_str(col, 0, &project, badge.fg(Color::White)) + 1;
-        let windows = space.windows.iter();
-        let names: Vec<_> = windows.map(|it| self.app.window_name(it)).collect();
-        // The number, the glyph and the gap around each.
-        let widths = names.iter().map(|name| display_width(name) + 6);
-        let room = slice.width().saturating_sub(col + 12);
-        let has_names = widths.sum::<u16>() <= room;
-        for (at, (window, name)) in space.windows.iter().zip(&names).enumerate() {
+        for (at, window) in space.windows.iter().enumerate() {
             let active = at == space.active;
             let style = match active {
                 true => fg(Color::White).bg(BAR).bold(),
@@ -601,10 +598,12 @@ impl Painter<'_> {
             let start = col;
             col = slice.put_str(col, 0, &(at + 1).to_string(), style);
             let (glyph, color) = self.app.window_glyph(window);
-            if glyph != TERMINAL || !has_names {
+            let is_agent = glyph != TERMINAL;
+            if is_agent {
                 col = slice.put_str(col, 0, &format!(" {glyph}"), style.fg(color));
             }
-            if has_names {
+            if !is_agent || window.name.is_some() {
+                let name = shorten(&self.app.window_name(window), WINDOW);
                 col = slice.put_str(col, 0, &format!(" {name}"), style);
             }
             if window.zoomed {
