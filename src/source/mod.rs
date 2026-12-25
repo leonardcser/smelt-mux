@@ -69,9 +69,8 @@ pub enum News {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub id: String,
-    pub title: String,
-    /// A second, shorter name.
-    pub slug: String,
+    /// What it is about, in a few words.
+    pub name: String,
     pub project: String,
     pub cwd: String,
     /// Empty outside Git, or when the source does not know it.
@@ -88,14 +87,12 @@ pub struct Item {
 }
 
 impl Item {
-    /// What tells it apart: its worktree, or what it is about in short.
-    pub fn name(&self) -> String {
-        if !self.worktree.is_empty() {
-            return format!("⎇ {}", self.worktree);
+    /// What tells its window apart: where it works, or what it is about.
+    pub fn label(&self) -> String {
+        match self.worktree.is_empty() {
+            true => self.name.clone(),
+            false => format!("⎇ {}", self.worktree),
         }
-        let is_short = !self.slug.is_empty();
-        let name = if is_short { &self.slug } else { &self.title };
-        name.clone()
     }
 }
 

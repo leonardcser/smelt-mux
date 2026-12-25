@@ -9,34 +9,61 @@ use tokio::task::JoinSet;
 use crate::config::{Config, Find};
 use crate::machine::Machine;
 
-/// More than anyone looks through, so a huge tree does not take for ever.
-const MOST: usize = 20_000;
+/// How many directories a machine offers, so a huge tree does not take for ever.
+pub const MOST: usize = 20_000;
 
-/// Prints the directories under the roots of this machine, one a line. Skips
-/// what Git ignores.
+/// Prints the directories under the roots of this machine, one a line.
 pub fn print(find: &Find) -> Result<()> {
     let home = std::env::home_dir().unwrap_or_default();
     let mut printed = String::new();
-    let roots = find.roots.iter().map(|root| expand(root, &home));
-    for root in roots.filter(|root| root.is_dir()) {
-        let walk = ignore::WalkBuilder::new(&root)
-            .max_depth(Some(find.depth))
-            .hidden(!find.hidden)
-            .filter_entry(|entry| {
-                entry.file_type().is_some_and(|kind| kind.is_dir()) && entry.file_name() != ".git"
-            })
-            .build();
-        for entry in walk.flatten().take(MOST) {
-            let path = entry.path();
-            match path.strip_prefix(&home) {
-                Ok(rest) if rest.as_os_str().is_empty() => printed.push('~'),
-                Ok(rest) => printed.push_str(&format!("~/{}", rest.display())),
-                Err(_) => printed.push_str(&path.display().to_string()),
-            }
-            printed.push('\n');
+    let places = search(find, &home, MOST);
+    for path in &places {
+        match path.strip_prefix(&home) {
+            Ok(rest) if rest.as_os_str().is_empty() => printed.push('~'),
+            Ok(rest) => printed.push_str(&format!("~/{}", rest.display())),
+            Err(_) => printed.push_str(&path.display().to_string()),
+        }
+        printed.push('\n');
+    }
+    write(&printed)?;
+    note_cut("this machine", places.len());
+    Ok(())
+}
+
+/// At most `most` directories, without the ones that Git or a `.ignore` file
+/// ignores. The ones near a root come first, so what is left out is deep.
+fn search(find: &Find, home: &Path, most: usize) -> Vec<PathBuf> {
+    let roots = find.roots.iter().map(|root| expand(root, home));
+    let mut roots = roots.filter(|root| root.is_dir());
+    let Some(first) = roots.next() else {
+        return Vec::new();
+    };
+    let mut walk = ignore::WalkBuilder::new(first);
+    for root in roots {
+        walk.add(root);
+    }
+    walk.hidden(!find.hidden).filter_entry(|entry| {
+        entry.file_type().is_some_and(|kind| kind.is_dir()) && entry.file_name() != ".git"
+    });
+    let mut places = Vec::new();
+    for depth in 0..=find.depth {
+        let level = walk.max_depth(Some(depth)).build();
+        let level = level.flatten().filter(|entry| entry.depth() == depth);
+        let room = most - places.len();
+        let before = places.len();
+        places.extend(level.take(room).map(ignore::DirEntry::into_path));
+        if places.len() == before {
+            break;
         }
     }
-    write(&printed)
+    places
+}
+
+/// Tells when a machine has more directories than it offers.
+fn note_cut(machine: &str, count: usize) {
+    if count >= MOST {
+        eprintln!("{machine}: only {MOST} directories, name big ones in a .ignore file");
+    }
 }
 
 /// Prints the ones of all machines, each as soon as it answers.
@@ -55,6 +82,7 @@ pub async fn print_all(config: &Config) -> Result<()> {
             (name, Ok(places)) => {
                 let lines = places.iter().map(|place| format!("{name}:{place}\n"));
                 write(&lines.collect::<String>())?;
+                note_cut(&name, places.len());
             }
             (name, Err(error)) => eprintln!("{name}: {error}"),
         }
@@ -82,6 +110,22 @@ pub async fn of(machine: &Machine, find: &Find) -> Result<Vec<String>, String> {
     Ok(places.map(str::to_owned).collect())
 }
 
+/// Asks a machine for the main checkout of a directory there.
+pub async fn main_checkout_of(machine: &Machine, path: &str) -> Result<String, String> {
+    let printed = machine.ask(&["main-checkout", path]).await?;
+    // A login shell may print something first.
+    let path = printed.lines().rfind(|line| line.starts_with('/'));
+    let path = path.ok_or("smelt-mux there prints no directory")?;
+    Ok(path.to_owned())
+}
+
+/// The main checkout of the repository that `path` is in, or `path` itself.
+pub fn main_checkout(path: &Path) -> Result<PathBuf> {
+    let path = directory(path)?;
+    let mut placer = smelt_worktree::Placer::new(&path, None);
+    Ok(placer.lookup(&path).0.project.clone())
+}
+
 /// The full path of a directory that exists.
 pub fn directory(path: &Path) -> Result<PathBuf> {
     let home = std::env::home_dir().unwrap_or_default();
@@ -100,5 +144,39 @@ pub fn expand(path: &str, home: &Path) -> PathBuf {
     match Path::new(path).strip_prefix("~") {
         Ok(rest) => home.join(rest),
         Err(_) => path.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_directory_leaves_room_for_the_ones_beside_it() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        for at in 0..20 {
+            std::fs::create_dir_all(home.join(format!("dev/huge/{at}/deep"))).unwrap();
+        }
+        std::fs::create_dir_all(home.join("dev/small/one")).unwrap();
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        let find = Find {
+            roots: vec!["~/dev".into(), "~/gone".into(), "~/notes".into()],
+            depth: 4,
+            hidden: false,
+        };
+        let show = |most| -> Vec<String> {
+            let places = search(&find, home, most).into_iter();
+            let mut places: Vec<_> = places
+                .map(|path| path.strip_prefix(home).unwrap().display().to_string())
+                .collect();
+            places.sort();
+            places
+        };
+        assert_eq!(show(4), ["dev", "dev/huge", "dev/small", "notes"]);
+        assert_eq!(show(100).len(), 4 + 20 + 1 + 20);
+        std::fs::write(home.join("dev/.ignore"), "huge\n").unwrap();
+        let small = ["dev", "dev/small", "dev/small/one", "notes"];
+        assert_eq!(show(100), small);
     }
 }

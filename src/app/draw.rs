@@ -20,6 +20,7 @@ use super::rows::{Row, Section, Tab};
 use super::space::{Key, Space, Window};
 use super::state::{Status, now_ms};
 use super::{App, Ask, Hit, Link, Screen, Station};
+use crate::places;
 use crate::source::{Item, Kind, State};
 
 const HEADER: PaintId = PaintId(1);
@@ -427,7 +428,10 @@ impl Painter<'_> {
                 .found_row(slice, row, found, &finder.query, at == finder.cursor);
         }
         slice.rule_h(rows, fg(RULE));
-        let count = format!("{} of {} ", finder.found.len(), finder.count());
+        let mut stations = self.app.stations.iter();
+        let is_cut = stations.any(|station| station.places.len() >= places::MOST);
+        let more = if is_cut { "+" } else { "" };
+        let count = format!("{} of {}{more} ", finder.found.len(), finder.count());
         let at = width.saturating_sub(display_width(&count));
         slice.put_str(at, rows + 1, &count, fg(DIM));
         put_input(slice, 1, rows + 1, at.saturating_sub(3), &finder.query);
@@ -465,6 +469,10 @@ impl Painter<'_> {
         if !app.strokes.is_empty() && !app.is_repeating() {
             let col = badge(slice, &label(&app.strokes), AGENT);
             self.next_keys(slice, col);
+            return;
+        }
+        if let Some(count) = app.count {
+            badge(slice, &count.to_string(), AGENT);
             return;
         }
         let in_front = app.screen == Screen::Front && !app.help;
@@ -694,7 +702,7 @@ impl App {
             return name.clone();
         }
         if let Some(item) = self.items.get(&window.focus) {
-            return item.name();
+            return item.label();
         }
         let mut panes = window.panes.all().into_iter();
         let known = panes.find(|pane| pane.key == window.focus && !pane.name.is_empty());
@@ -768,17 +776,20 @@ impl App {
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
-        let title = shorten(&item.title, end.saturating_sub(col));
-        slice.put_str(col, row, &title, text);
-        // The second column lines up for the agents of a project.
+        let name = shorten(&item.name, end.saturating_sub(col));
+        slice.put_str(col, row, &name, text);
+        if item.worktree.is_empty() {
+            return;
+        }
+        // The worktrees line up for the agents of a project.
         let near = |row: &&Row| matches!(row, Row::Agent(_));
         let before = self.rows[..at].iter().rev().take_while(near);
         let after = self.rows[at..].iter().take_while(near);
         let widths = before.chain(after).filter_map(|row| match row {
-            Row::Agent(key) => Some(display_width(&self.items.get(key)?.title)),
+            Row::Agent(key) => Some(display_width(&self.items.get(key)?.name)),
             _ => None,
         });
-        let own = display_width(&title);
+        let own = display_width(&name);
         let aligned = widths.max().unwrap_or(0);
         let room = end.saturating_sub(col);
         col += if aligned + 4 <= room { aligned } else { own } + 2;
@@ -786,15 +797,8 @@ impl App {
         if room < 2 {
             return;
         }
-        let name = item.name();
-        if name != item.title {
-            let style = match item.worktree.is_empty() {
-                true => dim.italic(),
-                false if selected => dim,
-                false => fg(WORKTREE),
-            };
-            slice.put_str(col, row, &shorten(&name, room), style);
-        }
+        let style = if selected { dim } else { fg(WORKTREE) };
+        slice.put_str(col, row, &shorten(&item.label(), room), style);
     }
 
     /// What the finder found, with the matched characters marked. A long text

@@ -88,3 +88,24 @@ fn a_directory_opens_in_the_app_that_watches_the_machine() {
     drop(watch.stdin.take());
     assert!(watch.wait().unwrap().success());
 }
+
+#[test]
+fn a_linked_worktree_belongs_to_its_main_checkout() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=me", "-c", "user.email=me@example.invalid"]);
+        let done = git.arg("-C").arg(&home).args(args).output().unwrap();
+        assert!(done.status.success());
+    };
+    git(&["init", "-q", "app"]);
+    git(&["-C", "app", "commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&["-C", "app", "worktree", "add", "-q", "../linked"]);
+    for (from, to) in [("linked", "app"), ("app", "app"), (".", "")] {
+        let mut command = command(&home);
+        command.arg("main-checkout").arg(home.join(from));
+        let main = printed(command.output().unwrap());
+        assert_eq!(Path::new(&main), home.join(to));
+    }
+}

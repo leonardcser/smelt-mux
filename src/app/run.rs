@@ -143,6 +143,8 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
             let name = &app.stations[machine].machine.name;
             app.usage.update(name, &query, answer);
         }
+        Msg::Main(machine, job, Ok(path)) => app.work_in(machine, job, path),
+        Msg::Main(_, _, Err(error)) => app.message = Some(error),
         Msg::Places(machine, places) => {
             app.stations[machine].places = places;
             app.offer_places();

@@ -9,6 +9,8 @@ mod report;
 mod source;
 mod terminal;
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
@@ -43,6 +45,9 @@ enum Command {
         #[arg(long, requires = "root")]
         hidden: bool,
     },
+    /// Print the main checkout of the repository that a directory is in
+    #[command(hide = true)]
+    MainCheckout { path: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -97,6 +102,9 @@ async fn run(cli: Cli) -> Result<()> {
             depth,
             hidden,
         })?,
+        Some(Command::MainCheckout { path }) => {
+            println!("{}", places::main_checkout(&path)?.display());
+        }
         Some(Command::Terminal(terminal)) => match terminal {
             Terminal::Start(start) => println!("{}", terminal::start(start).await?),
             Terminal::List => println!("{}", serde_json::to_string_pretty(&terminal::list()?)?),

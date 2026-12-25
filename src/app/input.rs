@@ -22,6 +22,8 @@ use crate::source::Kind;
 const REPEAT: Duration = Duration::from_millis(500);
 /// How soon a click must follow another to count as one more.
 const CLICKS: Duration = Duration::from_millis(400);
+/// How often a count like in `5j` repeats a key at most.
+const MOST_TIMES: u32 = 999;
 /// How many cells a key moves an edge by.
 const STEP: i32 = 5;
 /// How many rows one wheel step scrolls.
@@ -155,6 +157,17 @@ impl App {
                 return;
             }
         }
+        if in_list
+            && self.strokes.is_empty()
+            && let KeyCode::Char(digit) = key.code
+            && let Some(digit) = digit.to_digit(10)
+            && (digit > 0 || self.count.is_some())
+            && self.keys.find(in_list, &[key.into()]) == Match::None
+        {
+            let count = self.count.unwrap_or(0) * 10 + digit;
+            self.count = Some(count.min(MOST_TIMES));
+            return;
+        }
         let repeats = self.repeat.take();
         self.strokes.push(key.into());
         let mut found = self.keys.find(in_list, &self.strokes);
@@ -168,13 +181,21 @@ impl App {
             Match::Longer => {}
             Match::Run(command) => {
                 self.strokes.clear();
-                self.command(&command);
+                let count = self.count.take();
+                match (&command, count) {
+                    (Command::Move(step), Some(count)) => self.step(step * count as i32, true),
+                    (command, count) if command.repeats() => {
+                        (0..count.unwrap_or(1)).for_each(|_| self.command(command));
+                    }
+                    _ => self.command(&command),
+                }
                 if matches!(command, Command::Resize(_)) {
                     self.strokes.push(self.keys.prefix);
                     self.repeat = Some(Instant::now() + REPEAT);
                 }
             }
             Match::None => {
+                self.count = None;
                 let alone = self.strokes.len() == 1;
                 self.strokes.clear();
                 if let Some(target) = self.typing_into().filter(|_| alone) {
@@ -204,16 +225,7 @@ impl App {
                     self.go(last);
                 }
             }
-            Command::NewAgent => {
-                if let Some((machine, cwd)) = self.directory() {
-                    self.start(Kind::Agent, &machine, cwd, Spot::Own);
-                }
-            }
-            Command::NewTerminal => {
-                if let Some((machine, cwd)) = self.directory() {
-                    self.start(Kind::Terminal, &machine, cwd, Spot::Own);
-                }
-            }
+            Command::Work(job, checkout) => self.work(*job, *checkout),
             Command::Help => self.help = true,
             Command::Quit => self.quit = true,
             Command::Close => {
@@ -432,7 +444,8 @@ impl App {
             Command::First => self.step(i32::MIN, false),
             Command::Last => self.step(i32::MAX, false),
             Command::MoveGroup(forward) => self.step_group(*forward),
-            Command::SwitchView => self.show_list(self.tab.next()),
+            Command::SwitchView(forward) => self.show_list(self.tab.next(*forward)),
+            Command::Shift(down) => self.move_rows(*down),
             Command::Open => self.open_row(),
             Command::Type => {
                 self.typing = self.tab != Tab::Usage && self.target().is_some();
@@ -448,20 +461,15 @@ impl App {
             Command::Stash => self.mark(|saved, key, _| saved.toggle_stash(key)),
             Command::Park => self.mark(|saved, key, item| saved.toggle_park(key, item)),
             Command::ReadAll => {
-                for (key, item) in &self.items {
-                    self.saved.see(key, item);
-                }
-                self.unsaved = true;
+                let keys = self.items.keys().cloned().collect();
+                self.mark_all(keys, |saved, key, item| {
+                    saved.see(key, item);
+                });
                 self.refresh();
-            }
-            Command::CopyPath => {
-                if let Some((_, cwd)) = self.directory() {
-                    self.message = Some(format!("copied {cwd}"));
-                    self.copied.push(cwd);
-                }
             }
             Command::Stop => self.stop_rows(),
             Command::Undo => self.undo(),
+            Command::Redo => self.redo(),
             Command::Widen(cells) => {
                 let width = i32::from(self.saved.sidebar) + cells;
                 let width = width.clamp(24, 200) as u16;
@@ -538,37 +546,10 @@ impl App {
         (anchor.min(self.cursor)..=anchor.max(self.cursor)).contains(&row)
     }
 
-    fn selected_rows(&self) -> Vec<Row> {
+    pub fn selected_rows(&self) -> Vec<Row> {
         let rows = self.rows.iter().enumerate();
         let rows = rows.filter(|(at, _)| self.is_selected(*at));
         rows.map(|(_, row)| row.clone()).collect()
-    }
-
-    /// Changes what the user thinks of the selected agents.
-    fn mark(&mut self, change: impl Fn(&mut super::state::Saved, &Key, &crate::source::Item)) {
-        let current = self.rows.get(self.cursor).cloned();
-        let end = self.anchor.unwrap_or(self.cursor).max(self.cursor);
-        let (above, below) = self.rows.split_at((end + 1).min(self.rows.len()));
-        let above = above.iter().enumerate().rev();
-        let above = above.filter(|(at, _)| !self.is_selected(*at));
-        let mut others = below.iter().chain(above.map(|(_, row)| row));
-        let next = others.find(|row| row.is_selectable()).cloned();
-        for row in self.selected_rows() {
-            if let Row::Agent(key) = row
-                && let Some(item) = self.items.get(&key)
-            {
-                change(&mut self.saved, &key, item);
-            }
-        }
-        self.anchor = None;
-        self.unsaved = true;
-        // The cursor stays in its section when the agent leaves it.
-        if current.is_some_and(|row| self.section_of(&row) != self.section)
-            && let Some(next) = next
-        {
-            self.select(&next);
-        }
-        self.refresh();
     }
 
     fn stop_rows(&mut self) {
@@ -668,6 +649,7 @@ impl App {
             KeyCode::Esc => self.leave_finder(),
             KeyCode::Char('c') if ctrl => self.leave_finder(),
             KeyCode::Enter => self.accept(),
+            KeyCode::Char('y') if ctrl => self.copy_found(),
             KeyCode::Up => finder.step(true),
             KeyCode::Down => finder.step(false),
             KeyCode::Char('p' | 'k') if ctrl => finder.step(true),

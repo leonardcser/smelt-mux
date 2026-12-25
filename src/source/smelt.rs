@@ -134,11 +134,9 @@ impl Smelt {
 fn item(status: &PublicStatus) -> Item {
     let report = &status.report;
     let session = &report.session;
-    let title = [&session.title, &session.slug].into_iter().flatten().next();
     Item {
         id: session.id.clone(),
-        title: title.cloned().unwrap_or_else(|| "new session".into()),
-        slug: session.slug.clone().unwrap_or_default(),
+        name: session.slug.clone().unwrap_or_else(|| "new-session".into()),
         project: report.workspace.project.clone(),
         cwd: report.workspace.cwd.clone(),
         branch: report.workspace.branch.clone(),
@@ -170,8 +168,7 @@ mod tests {
     fn a_session_that_restarts_stays_and_one_that_ends_goes() {
         let session = |id: &str| Item {
             id: id.into(),
-            title: String::new(),
-            slug: String::new(),
+            name: String::new(),
             project: String::new(),
             cwd: String::new(),
             branch: String::new(),

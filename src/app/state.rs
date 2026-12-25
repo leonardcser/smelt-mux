@@ -33,6 +33,18 @@ struct Marks {
     stashed: bool,
     /// Out of the way for as long as it works on what it did at this time.
     parked_ms: Option<u64>,
+    /// Where the user put it, as if it were created at this time.
+    place_ms: Option<u64>,
+}
+
+/// The marks of some agents at one time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marked(Vec<(Key, Marks)>);
+
+impl Marked {
+    pub fn keys(&self) -> impl Iterator<Item = &Key> {
+        self.0.iter().map(|(key, _)| key)
+    }
 }
 
 /// How an agent stands to its user.
@@ -45,6 +57,8 @@ pub struct Status {
     pub completed: bool,
     pub stashed: bool,
     pub parked: bool,
+    /// Orders the agents of a project.
+    pub place_ms: u64,
 }
 
 impl Status {
@@ -93,6 +107,7 @@ impl Saved {
             completed: item.state == Doing::Completed,
             stashed: marks.stashed,
             parked: working && marks.parked_ms == Some(item.since_ms),
+            place_ms: marks.place_ms.unwrap_or(item.created_at_ms),
         }
     }
 
@@ -123,6 +138,41 @@ impl Saved {
         let parked = self.status(key, item).parked;
         let since = (item.state == Doing::Working && !parked).then_some(item.since_ms);
         self.mark(key, |marks| marks.parked_ms = since);
+    }
+
+    /// Puts the agents of a project in this order.
+    pub fn arrange(&mut self, keys: &[Key], items: &BTreeMap<Key, Item>) {
+        let places = keys.iter().filter_map(|key| {
+            let item = items.get(key)?;
+            Some(self.status(key, item).place_ms)
+        });
+        let mut places: Vec<_> = places.collect();
+        places.sort_unstable();
+        let mut last = None;
+        for (key, place) in keys.iter().zip(places) {
+            // No two are at the same place.
+            let place = last.map_or(place, |last: u64| place.max(last + 1));
+            last = Some(place);
+            self.mark(key, |marks| marks.place_ms = Some(place));
+        }
+    }
+
+    pub fn marked(&self, keys: &[Key]) -> Marked {
+        let marks = keys.iter().map(|key| {
+            let marks = self.marks.get(&name(key)).copied().unwrap_or_default();
+            (key.clone(), marks)
+        });
+        Marked(marks.collect())
+    }
+
+    /// Returns the marks that these replace.
+    pub fn put_back(&mut self, marked: Marked) -> Marked {
+        let keys: Vec<_> = marked.keys().cloned().collect();
+        let replaced = self.marked(&keys);
+        for (key, marks) in marked.0 {
+            self.mark(&key, |known| *known = marks);
+        }
+        replaced
     }
 
     fn mark(&mut self, key: &Key, change: impl FnOnce(&mut Marks)) {
@@ -176,8 +226,7 @@ mod tests {
         };
         let item = |state, since_ms, finished_at_ms| Item {
             id: "a".into(),
-            title: String::new(),
-            slug: String::new(),
+            name: String::new(),
             project: String::new(),
             cwd: String::new(),
             branch: String::new(),

@@ -80,7 +80,8 @@ pub enum Command {
     NextCall(bool),
     LastProject,
     CloseProject,
-    NewAgent,
+    /// Does something in the checkout of what is selected, or the main one.
+    Work(Job, Checkout),
     Help,
     Quit,
     /// Passes the prefix on to the program.
@@ -89,7 +90,6 @@ pub enum Command {
     NewWindow {
         at_end: bool,
     },
-    NewTerminal,
     SelectWindow(usize),
     NextWindow(bool),
     LastWindow,
@@ -114,21 +114,49 @@ pub enum Command {
     Last,
     Open,
     Type,
-    SwitchView,
+    SwitchView(bool),
+    /// Moves what is selected in the list.
+    Shift(bool),
     ToggleRead,
     ReadAll,
     Stash,
     Park,
-    CopyPath,
     Stop,
     Undo,
+    Redo,
     SelectMany,
     Widen(i32),
     Close,
     Action(usize),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    NewAgent,
+    Terminal,
+    CopyPath,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Selected,
+    /// Of the repository that a linked worktree belongs to.
+    Main,
+}
+
+use Checkout::{Main, Selected};
 use Command::*;
+use Job::{CopyPath, NewAgent, Terminal};
+
+impl Command {
+    /// Whether a count before its key does it that often.
+    pub fn repeats(&self) -> bool {
+        matches!(
+            self,
+            Move(_) | MoveGroup(_) | HalfPage(_) | Shift(_) | Widen(_)
+        )
+    }
+}
 
 /// The commands by the names the config uses, with their usual keys and what
 /// they do.
@@ -161,7 +189,13 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
             "<prefix>K",
             "close project",
         ),
-        (Front, "new-agent", NewAgent, "<prefix>a", "new agent"),
+        (
+            Front,
+            "new-agent",
+            Work(NewAgent, Selected),
+            "<prefix>a",
+            "new agent",
+        ),
         (
             Front,
             "new-window",
@@ -311,10 +345,10 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
             "<prefix><prefix>",
             "send the prefix",
         ),
-        (List, "down", Move(1), "j <down>", "down"),
-        (List, "up", Move(-1), "k <up>", "up"),
-        (List, "first", First, "gg", "first"),
-        (List, "last", Last, "G", "last"),
+        (List, "down", Move(1), "j <down> <C-n>", "down"),
+        (List, "up", Move(-1), "k <up> <C-p>", "up"),
+        (List, "first", First, "gg <M-<>", "first"),
+        (List, "last", Last, "G <M->>", "last"),
         (
             List,
             "half-page-down",
@@ -353,13 +387,43 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
         ),
         (List, "open", Open, "<enter>", "open"),
         (List, "type", Type, "i", "type in the preview"),
-        (List, "switch-view", SwitchView, "<tab>", "switch view"),
+        (List, "next-view", SwitchView(true), "<tab>", "next view"),
+        (
+            List,
+            "previous-view",
+            SwitchView(false),
+            "<S-tab>",
+            "previous view",
+        ),
         (List, "find", Find, "/", "find"),
-        (List, "new-agent", NewAgent, "a", "new agent"),
-        (List, "new-terminal", NewTerminal, "t", "new terminal"),
+        (
+            List,
+            "new-agent",
+            Work(NewAgent, Selected),
+            "a",
+            "new agent",
+        ),
+        (
+            List,
+            "new-agent-in-main",
+            Work(NewAgent, Main),
+            "A",
+            "new agent in main",
+        ),
+        (List, "terminal", Work(Terminal, Selected), "t", "terminal"),
+        (
+            List,
+            "terminal-in-main",
+            Work(Terminal, Main),
+            "T",
+            "terminal in main",
+        ),
         (List, "stop", Stop, "dd", "stop"),
-        (List, "undo", Undo, "u", "bring back what was stopped"),
-        (List, "select-many", SelectMany, "V", "select several"),
+        (List, "undo", Undo, "u <C-z>", "undo"),
+        (List, "redo", Redo, "<C-r>", "redo"),
+        (List, "select-many", SelectMany, "v V", "select several"),
+        (List, "move-down", Shift(true), "J", "move it down"),
+        (List, "move-up", Shift(false), "K", "move it up"),
         (
             List,
             "toggle-read",
@@ -370,7 +434,20 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
         (List, "read-all", ReadAll, "R", "mark all read"),
         (List, "stash", Stash, "s", "stash"),
         (List, "park", Park, "w <C-enter>", "park until done"),
-        (List, "copy-path", CopyPath, "y", "copy the path"),
+        (
+            List,
+            "copy-path",
+            Work(CopyPath, Selected),
+            "y",
+            "copy the path",
+        ),
+        (
+            List,
+            "copy-path-of-main",
+            Work(CopyPath, Main),
+            "Y",
+            "copy the path of main",
+        ),
         (List, "narrower", Widen(-4), "H", "narrower list"),
         (List, "wider", Widen(4), "L", "wider list"),
         (List, "help", Help, "?", "keys"),
@@ -511,8 +588,9 @@ fn parse(keys: &str, prefix: Option<Stroke>) -> Result<Vec<Stroke>> {
     let mut rest = keys;
     while let Some(first) = rest.chars().next() {
         let named = rest.strip_prefix('<').and_then(|after| {
-            // The key itself may be `>`.
-            let end = after.char_indices().skip(1).find(|(_, c)| *c == '>')?.0;
+            // The key itself may be `>`, as in `<M->>`.
+            let mut ends = after.match_indices('>').map(|(at, _)| at);
+            let end = ends.find(|at| *at > 0 && !after[..*at].ends_with('-'))?;
             Some((&after[..end], &after[end + 1..]))
         });
         if let Some((name, after)) = named {
@@ -579,6 +657,7 @@ mod tests {
         assert_eq!(label(&strokes("<prefix>j")), "C-a j");
         assert_eq!(label(&strokes("<space>gs")), "space g s");
         assert_eq!(label(&strokes("<C-M-left><")), "C-M-← <");
+        assert_eq!(label(&strokes("<M-<><M->>")), "M-< M->");
         assert!(parse("<nope>", None).is_err());
         assert!(parse("", None).is_err());
     }

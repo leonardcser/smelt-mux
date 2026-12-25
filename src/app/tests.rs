@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
+use crossterm::event::{Event, KeyCode, KeyEvent};
 use smelt_pty::Terminal;
+use smelt_term::Surface;
 use tokio::sync::mpsc;
 
 use super::keys::Command;
@@ -62,8 +64,7 @@ fn app() -> App {
 fn items(ids: &[&str]) -> News {
     let item = |id: &&str| Item {
         id: (*id).into(),
-        title: (*id).into(),
-        slug: String::new(),
+        name: (*id).into(),
         // The first letter names the project.
         project: id[..1].into(),
         cwd: format!("/{id}"),
@@ -101,6 +102,26 @@ fn show(app: &App) -> String {
     };
     let spaces: Vec<_> = app.saved.spaces.iter().map(space).collect();
     spaces.join(" ")
+}
+
+/// What the list shows, with a mark at the cursor.
+fn list(app: &App) -> String {
+    let rows = app.rows.iter().enumerate().filter_map(|(at, row)| {
+        let mark = if at == app.cursor { ">" } else { "" };
+        match row {
+            Row::Agent(key) => Some(format!("{mark}{}", key.id)),
+            Row::Section(section, _) => Some(section.label().to_owned()),
+            _ => None,
+        }
+    });
+    rows.collect::<Vec<_>>().join(" ")
+}
+
+fn press(app: &mut App, keys: &str) {
+    for key in keys.chars() {
+        let key = KeyEvent::from(KeyCode::Char(key));
+        app.input(&mut Surface::default(), Event::Key(key));
+    }
 }
 
 #[test]
@@ -186,29 +207,62 @@ fn the_cursor_opens_the_section_it_moves_into_and_loops() {
     }
     app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4"]));
     app.command(&Command::First);
-    // What the list shows, with a mark at the cursor.
-    let show = |app: &App| {
-        let rows = app.rows.iter().enumerate().filter_map(|(at, row)| {
-            let mark = if at == app.cursor { ">" } else { "" };
-            match row {
-                Row::Agent(key) => Some(format!("{mark}{}", key.id)),
-                Row::Section(section, _) => Some(section.label().to_owned()),
-                _ => None,
-            }
-        });
-        rows.collect::<Vec<_>>().join(" ")
-    };
-    assert_eq!(show(&app), ">a1 a2 stashed");
+    assert_eq!(list(&app), ">a1 a2 stashed");
     app.command(&Command::Move(-1));
-    assert_eq!(show(&app), "a1 a2 stashed a3 >a4");
+    assert_eq!(list(&app), "a1 a2 stashed a3 >a4");
     app.command(&Command::Move(1));
-    assert_eq!(show(&app), ">a1 a2 stashed");
+    assert_eq!(list(&app), ">a1 a2 stashed");
     app.command(&Command::Move(2));
-    assert_eq!(show(&app), "a1 a2 stashed >a3 a4");
+    assert_eq!(list(&app), "a1 a2 stashed >a3 a4");
     app.command(&Command::Stash);
-    assert_eq!(show(&app), "a1 a2 a3 stashed >a4");
+    assert_eq!(list(&app), "a1 a2 a3 stashed >a4");
     app.command(&Command::Stash);
-    assert_eq!(show(&app), "a1 a2 >a3 a4");
+    assert_eq!(list(&app), "a1 a2 >a3 a4");
     app.command(&Command::Stash);
-    assert_eq!(show(&app), "a1 a2 >a4 stashed");
+    assert_eq!(list(&app), "a1 a2 >a4 stashed");
+}
+
+#[test]
+fn agents_move_among_those_of_their_project_with_a_count() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4", "b1"]));
+    assert_eq!(list(&app), ">a1 a2 a3 a4 b1");
+    press(&mut app, "J");
+    assert_eq!(list(&app), "a2 >a1 a3 a4 b1");
+    press(&mut app, "9J");
+    assert_eq!(list(&app), "a2 a3 a4 >a1 b1");
+    press(&mut app, "vk2K");
+    assert_eq!(list(&app), ">a4 a1 a2 a3 b1");
+    press(&mut app, "s");
+    assert_eq!(list(&app), ">a2 a3 b1 stashed");
+    press(&mut app, "3jj");
+    assert_eq!(list(&app), "a2 a3 b1 stashed a4 >a1");
+}
+
+#[test]
+fn marks_are_undone_and_done_again() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "a3"]));
+    press(&mut app, "sjs");
+    assert_eq!(list(&app), ">a2 stashed");
+    press(&mut app, "u");
+    assert_eq!(list(&app), "a2 >a3 stashed");
+    press(&mut app, "u");
+    assert_eq!(list(&app), ">a1 a2 a3");
+    app.command(&Command::Redo);
+    assert_eq!(list(&app), "a2 a3 stashed >a1");
+    press(&mut app, "ggs");
+    app.command(&Command::Redo);
+    assert_eq!(app.message.as_deref(), Some("nothing to redo"));
+}
+
+#[test]
+fn a_checkout_has_one_terminal() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1", "a2"]));
+    app.learn(0, AGENT, items(&["a2"]));
+    app.open(&key(&app, AGENT, "a2"));
+    app.command(&Command::Agents);
+    press(&mut app, "t");
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "a2")));
 }

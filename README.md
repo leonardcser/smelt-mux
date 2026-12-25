@@ -59,9 +59,26 @@ what may follow, or `C-a ?` for all of them.
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
 
-In the list, `enter` opens an agent, `i` types in its preview and `C-g` goes
-back. `space space` marks it read, `s` stashes it, `w` parks it until it is
-done, `dd` stops it and `u` brings it back. The mouse works everywhere.
+In the list:
+
+| Key                         | What it does                              |
+| --------------------------- | ----------------------------------------- |
+| `enter`, `i`                | Open it, or type in its preview           |
+| `a`, `A`                    | New agent in its checkout, or in the main |
+| `t`, `T`                    | The terminal of its checkout, or the main |
+| `y`, `Y`                    | Copy the path of its checkout, or of main |
+| `space space`, `R`          | Read or unread, mark all read             |
+| `s`, `w`                    | Stash it, park it until it is done        |
+| `dd`                        | Stop it                                   |
+| `u`, `C-r`                  | Undo, redo                                |
+| `J`, `K`                    | Move it down or up in its project         |
+| `v`                         | Select several                            |
+| `n`, `N`                    | The next that needs you, the one before   |
+| `/`                         | Find. `C-y` there copies the directory    |
+| `tab`, `S-tab`              | The next view, the one before             |
+
+A count repeats a move, as in `5j`. `C-g` goes back from a preview to the list.
+The mouse works everywhere.
 
 The parked and the stashed ones are at the end of the list. Their section opens
 when you move into it and closes when you leave. After the last one comes the
@@ -84,6 +101,11 @@ machines, so this picks one with `fzf`:
 ```sh
 smelt-mux open "$(smelt-mux places | fzf --scheme=path --tiebreak=index)"
 ```
+
+Each machine offers up to 20,000 directories, the ones near your `roots` first.
+A `+` after the count in the finder says there are more. To leave a big directory
+out, name it in a `.ignore` file above it: `echo tmp >> ~/dev/.ignore`. Tools
+such as `rg` and `fd` read that file too.
 
 ## Usage
 

@@ -158,6 +158,20 @@ impl Space {
         }
     }
 
+    /// Moves one window to another place. The same ones stay active.
+    pub fn shift(&mut self, from: usize, to: usize) {
+        let window = self.windows.remove(from);
+        self.windows.insert(to, window);
+        for index in [&mut self.active, &mut self.last] {
+            *index = match *index {
+                at if at == from => to,
+                at if from < at && at <= to => at - 1,
+                at if to <= at && at < from => at + 1,
+                at => at,
+            };
+        }
+    }
+
     pub fn close(&mut self, index: usize) {
         if index >= self.windows.len() {
             return;

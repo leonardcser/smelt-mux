@@ -115,13 +115,12 @@ impl Terminals {
 
 fn item(record: Record) -> Item {
     let line = record.command.join(" ");
-    let title = [record.name.unwrap_or_default(), record.title, line]
+    let name = [record.name.unwrap_or_default(), record.title, line]
         .into_iter()
-        .find(|title| !title.is_empty());
+        .find(|name| !name.is_empty());
     Item {
         id: record.id,
-        title: title.unwrap_or_else(|| "shell".into()),
-        slug: String::new(),
+        name: name.unwrap_or_else(|| "shell".into()),
         project: record.project,
         cwd: record.cwd,
         branch: String::new(),

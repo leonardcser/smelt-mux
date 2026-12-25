@@ -4,6 +4,7 @@
 //! mouse into changes, `draw` shows the result, and `run` ties them to the
 //! terminal and to the machines.
 
+mod changes;
 mod draw;
 mod finder;
 mod input;
@@ -36,11 +37,12 @@ use crate::places;
 use crate::report::Load;
 use crate::source::{Item, Kind, News, Source, sources};
 
+use changes::Change;
 use finder::{Candidate, Finder, Place};
-use keys::{Keymap, Stroke};
+use keys::{Checkout, Job, Keymap, Stroke};
 use rows::{Row, Section, Tab};
 use space::{Direction, Key, Pane, Space};
-use state::Saved;
+use state::{Marked, Saved};
 use usage::{Period, Usage};
 use views::{Fate, Views};
 
@@ -81,6 +83,8 @@ pub enum Msg {
     Stopped(Key, Result<(), String>),
     Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
     Places(usize, Vec<String>),
+    /// The main checkout there, to do something in.
+    Main(usize, Job, Result<String, String>),
 }
 
 /// Where something that starts will show.
@@ -200,6 +204,8 @@ pub struct App {
     pub help: bool,
     /// The keys of a binding so far.
     pub strokes: Vec<Stroke>,
+    /// How often to do the next one.
+    pub count: Option<u32>,
     /// Until when the prefix still counts after a key that may repeat.
     repeat: Option<Instant>,
     /// Shows until the next key.
@@ -223,8 +229,10 @@ pub struct App {
     stopping: HashSet<Key>,
     /// Why some cannot show.
     pub failed: HashMap<Key, String>,
-    /// What the user stopped and where it worked, the last one at the end.
-    stopped: Vec<(Key, String)>,
+    /// To undo, the last one at the end.
+    done: Vec<Change>,
+    /// The marks to put back to redo.
+    undone: Vec<Marked>,
     /// Text for the clipboard.
     copied: Vec<String>,
 
@@ -292,6 +300,7 @@ impl App {
             reading: None,
             help: false,
             strokes: Vec::new(),
+            count: None,
             repeat: None,
             message: None,
             layout: ResolvedLayout::default(),
@@ -305,7 +314,8 @@ impl App {
             reviving: HashSet::new(),
             stopping: HashSet::new(),
             failed: HashMap::new(),
-            stopped: Vec::new(),
+            done: Vec::new(),
+            undone: Vec::new(),
             copied: Vec::new(),
             focused: true,
             unsaved: false,
@@ -471,9 +481,9 @@ impl App {
         }
         for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
             if let Some(item) = told.get(&pane.key)
-                && pane.name != item.name()
+                && pane.name != item.label()
             {
-                pane.name = item.name();
+                pane.name = item.label();
                 self.unsaved = true;
             }
         }
@@ -521,7 +531,7 @@ impl App {
         let pane = Pane {
             key: key.clone(),
             cwd: item.cwd.clone(),
-            name: item.name(),
+            name: item.label(),
         };
         let mut spaces = self.saved.spaces.iter();
         let known = spaces.position(|space| space.is(&key.machine, &item.project));
@@ -813,7 +823,7 @@ impl App {
             return;
         }
         let path = places::expand(&path, station.home.as_ref());
-        match self.pane_in(&name, &path) {
+        match self.pane_in(&name, &path, |_| true) {
             Some(key) => self.open(&key),
             None => {
                 let path = path.display().to_string();
@@ -822,8 +832,50 @@ impl App {
         }
     }
 
+    /// Does something in the checkout of what is selected, or the main one.
+    fn work(&mut self, job: Job, checkout: Checkout) {
+        let Some((machine, cwd)) = self.directory() else {
+            return;
+        };
+        let mut stations = self.stations.iter();
+        let Some(at) = stations.position(|at| at.machine.name == machine) else {
+            self.message = Some(format!("{machine} is not in the config"));
+            return;
+        };
+        if checkout == Checkout::Selected {
+            self.work_in(at, job, cwd);
+            return;
+        }
+        let (machine, tell) = (self.stations[at].machine.clone(), self.tell.clone());
+        tokio::spawn(async move {
+            let main = places::main_checkout_of(&machine, &cwd).await;
+            let _ = tell.send(Msg::Main(at, job, main));
+        });
+    }
+
+    /// Does something in a directory of a machine.
+    pub fn work_in(&mut self, at: usize, job: Job, path: String) {
+        let machine = self.stations[at].machine.name.clone();
+        match job {
+            Job::NewAgent => self.start(Kind::Agent, &machine, path, Spot::Own),
+            Job::Terminal => {
+                let is_terminal = |key: &Key| self.kind(key) == Some(Kind::Terminal);
+                match self.pane_in(&machine, path.as_ref(), is_terminal) {
+                    Some(key) => self.open(&key),
+                    None => self.start(Kind::Terminal, &machine, path, Spot::Own),
+                }
+            }
+            Job::CopyPath => self.copy_path(path),
+        }
+    }
+
+    fn copy_path(&mut self, path: String) {
+        self.message = Some(format!("copied {path}"));
+        self.copied.push(path);
+    }
+
     /// What an open project has in a directory, the one used last first.
-    fn pane_in(&self, machine: &str, path: &Path) -> Option<Key> {
+    fn pane_in(&self, machine: &str, path: &Path, is: impl Fn(&Key) -> bool) -> Option<Key> {
         let spaces = self.saved.spaces.iter().rev();
         let mut panes = spaces.flat_map(|space| {
             let focus = space.window().map(|window| &window.focus);
@@ -831,7 +883,7 @@ impl App {
         });
         let is_there = |key: &&Key| {
             let cwd = self.cwd(key).map(Path::new);
-            key.machine == machine && cwd == Some(path)
+            key.machine == machine && cwd == Some(path) && is(key)
         };
         panes.find(is_there).cloned()
     }
@@ -867,21 +919,14 @@ impl App {
         let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
         self.stopping.insert(key.clone());
         if let Some(item) = self.items.get(&key) {
-            self.stopped.push((key.clone(), item.cwd.clone()));
+            let stopped = Change::Stopped(key.clone(), item.cwd.clone());
+            self.done.push(stopped);
+            self.undone.clear();
         }
         tokio::spawn(async move {
             let result = source.stop(&key.id).await;
             let _ = tell.send(Msg::Stopped(key, result));
         });
-    }
-
-    /// Brings back what was stopped last.
-    fn undo(&mut self) {
-        let Some((key, cwd)) = self.stopped.pop() else {
-            self.message = Some("nothing to bring back".into());
-            return;
-        };
-        self.revive(&key, cwd);
     }
 
     fn revive(&mut self, key: &Key, cwd: String) {
@@ -994,8 +1039,12 @@ impl App {
         };
         let agents = self.agents().map(|(key, item)| {
             let status = self.saved.status(key, item);
+            let mut text = format!("{}{}  {}", prefix(&key.machine), item.project, item.name);
+            if !item.worktree.is_empty() {
+                text.push_str(&format!("  ⎇ {}", item.worktree));
+            }
             Candidate {
-                text: format!("{}{}  {}", prefix(&key.machine), item.project, item.title),
+                text,
                 near: if status.calls() { 72 } else { 54 },
                 place: Place::Agent(key.clone()),
             }
@@ -1027,9 +1076,7 @@ impl App {
 
     /// Opens what the finder found, or the directory typed into it.
     fn accept(&mut self) {
-        let Some(finder) = &self.finder else { return };
-        let place = finder.selected().map(|found| found.place.clone());
-        let Some(place) = place.or_else(|| self.typed_place(&finder.query)) else {
+        let Some(place) = self.found_place() else {
             return;
         };
         match place {
@@ -1047,6 +1094,33 @@ impl App {
                     self.open_directory(at, path);
                 }
             }
+        }
+    }
+
+    /// What the finder selects, or else the directory that was typed.
+    fn found_place(&self) -> Option<Place> {
+        let finder = self.finder.as_ref()?;
+        let place = finder.selected().map(|found| found.place.clone());
+        place.or_else(|| self.typed_place(&finder.query))
+    }
+
+    /// Copies the directory of what the finder selects.
+    fn copy_found(&mut self) {
+        let Some(place) = self.found_place() else {
+            return;
+        };
+        let path = match place {
+            Place::Agent(key) => self.cwd(&key).map(str::to_owned),
+            Place::Space { machine, project } => {
+                let mut spaces = self.saved.spaces.iter();
+                let space = spaces.find(|space| space.is(&machine, &project));
+                space.map(|space| space.dir.clone())
+            }
+            Place::Directory { path, .. } => Some(path),
+        };
+        if let Some(path) = path {
+            self.leave_finder();
+            self.copy_path(path);
         }
     }
 

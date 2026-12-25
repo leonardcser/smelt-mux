@@ -24,11 +24,11 @@ impl Tab {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::Agents => Self::Projects,
-            Self::Projects => Self::Usage,
-            Self::Usage => Self::Agents,
+    pub fn next(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Agents, true) | (Self::Usage, false) => Self::Projects,
+            (Self::Projects, true) | (Self::Agents, false) => Self::Usage,
+            (Self::Usage, true) | (Self::Projects, false) => Self::Agents,
         }
     }
 }
@@ -94,7 +94,8 @@ pub fn agents<'a>(
 ) -> Vec<Row> {
     let mut sections: [BTreeMap<_, Vec<_>>; 3] = Default::default();
     for (key, item) in agents {
-        let section = match Section::of(status(key, item)) {
+        let status = status(key, item);
+        let section = match Section::of(status) {
             None => 0,
             Some(Section::Parked) => 1,
             Some(Section::Stashed) => 2,
@@ -102,7 +103,7 @@ pub fn agents<'a>(
         let machine = machines.iter().position(|name| *name == key.machine);
         let project = (machine, item.project.as_str());
         let agents = sections[section].entry(project).or_default();
-        agents.push((item.created_at_ms, key, item));
+        agents.push((status.place_ms, key, item));
     }
     let [front, parked, stashed] = sections;
     let mut rows = groups(front);
@@ -127,7 +128,7 @@ type Projects<'a> = BTreeMap<(Option<usize>, &'a str), Vec<(u64, &'a Key, &'a It
 fn groups(projects: Projects<'_>) -> Vec<Row> {
     let mut rows = Vec::new();
     for ((_, project), mut agents) in projects {
-        agents.sort_by_key(|(created, key, _)| (*created, *key));
+        agents.sort_by_key(|(place, key, _)| (*place, *key));
         // A linked worktree has a branch of its own.
         let main = agents.iter().find(|(_, _, item)| item.worktree.is_empty());
         rows.push(Row::Group {
@@ -174,8 +175,7 @@ mod tests {
             };
             let item = Item {
                 id: id.into(),
-                title: id.into(),
-                slug: String::new(),
+                name: id.into(),
                 project: project.into(),
                 cwd: String::new(),
                 branch: format!("{id}-branch"),
@@ -205,6 +205,7 @@ mod tests {
                     completed: false,
                     stashed: key.id == "stashed",
                     parked: false,
+                    place_ms: 0,
                 },
                 |_| is_open,
             );
