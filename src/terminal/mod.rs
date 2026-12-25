@@ -187,7 +187,8 @@ pub async fn start(start: Start) -> Result<String> {
     smelt_control::detach(&mut command);
     let mut child = command.spawn()?;
     let deadline = Instant::now() + READY;
-    while files.read()?.is_none() {
+    // It has its lock by then. Before, it would look like a dead one.
+    while !files.record.exists() {
         let ended = child.try_wait()?.is_some();
         if ended || Instant::now() > deadline {
             let _ = child.kill();
