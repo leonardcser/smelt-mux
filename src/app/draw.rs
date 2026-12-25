@@ -442,7 +442,7 @@ impl Painter<'_> {
             }
             Row::Agent(key) => {
                 if let Some(item) = app.items.get(key) {
-                    app.agent_row(slice, row, (key, item), app.worktrees_width(at), selected);
+                    app.agent_row(slice, row, (key, item), selected);
                 }
             }
         }
@@ -836,29 +836,13 @@ impl App {
         }
     }
 
-    /// The cells that the longest worktree takes among the row `at` and the
-    /// agents in worktrees right above and below it.
-    fn worktrees_width(&self, at: usize) -> u16 {
-        let width = |row: &Row| match row {
-            Row::Agent(key) => {
-                let item = self.items.get(key)?;
-                (!item.worktree.is_empty()).then(|| display_width(&item.label()))
-            }
-            _ => None,
-        };
-        let above = self.rows[..=at].iter().rev().map_while(width);
-        let below = self.rows[at + 1..].iter().map_while(width);
-        above.chain(below).max().unwrap_or(0)
-    }
-
-    /// A slug comes first, or behind the worktree. There it lines up with those
-    /// next to it, whose worktrees take at most half of the room.
+    /// The slug is on the left, or on the right of an agent in a worktree, whose
+    /// name is on the left then.
     fn agent_row(
         &self,
         slice: &mut GridSlice<'_>,
         row: u16,
         (key, item): (&Key, &Item),
-        worktrees: u16,
         selected: bool,
     ) {
         let status = self.saved.status(key, item);
@@ -871,7 +855,7 @@ impl App {
             _ => (fg(AGENT), fg(Color::DarkGrey)),
         };
         let (icon, color) = glyph(item, status, selected);
-        let mut col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
+        let col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
 
         let age = match item.state {
             State::Working | State::Waiting => String::new(),
@@ -880,17 +864,21 @@ impl App {
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
-        if !item.worktree.is_empty() {
-            let style = match selected || status.stashed {
-                true => text,
-                false => fg(WORKTREE),
-            };
-            let worktrees = worktrees.min(end.saturating_sub(col) / 2);
-            slice.put_str(col, row, &shorten(&item.label(), worktrees), style);
-            col += worktrees + 1;
+        let room = end.saturating_sub(col);
+        if item.worktree.is_empty() {
+            slice.put_str(col, row, &shorten(&item.name, room), text);
+            return;
         }
+        let style = match selected || status.stashed {
+            true => text,
+            false => fg(WORKTREE),
+        };
+        // If not both fit, each gets at least half.
+        let room = room.saturating_sub(1);
+        let left = (room / 2).max(room.saturating_sub(display_width(&item.name)));
+        let col = slice.put_str(col, row, &shorten(&item.label(), left), style) + 1;
         let name = shorten(&item.name, end.saturating_sub(col));
-        slice.put_str(col, row, &name, text);
+        slice.put_str(end - display_width(&name), row, &name, text);
     }
 
     /// What the finder found, with the matched characters marked. A long text
