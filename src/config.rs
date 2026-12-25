@@ -1,0 +1,72 @@
+//! `~/.config/smelt-mux/config.toml`. Everything in it is optional.
+
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// The other machines, by the names `ssh` knows them by.
+    pub machines: Vec<String>,
+    /// The key that starts the ones for windows and splits.
+    pub prefix: Option<String>,
+    /// Keys that work in front of every program, and what they do.
+    pub keys: BTreeMap<String, String>,
+    /// The same for the list.
+    pub list: BTreeMap<String, String>,
+    /// Commands to run in the directory of what is selected, by key.
+    pub actions: BTreeMap<String, Action>,
+    pub find: Find,
+}
+
+/// A command that a key opens over everything else.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    pub cmd: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Which directories the finder offers besides the projects.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Find {
+    pub roots: Vec<String>,
+    pub depth: usize,
+    pub hidden: bool,
+}
+
+impl Default for Find {
+    fn default() -> Self {
+        Self {
+            roots: vec!["~".into()],
+            depth: 4,
+            hidden: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        let path = path()?;
+        let text = match std::fs::read_to_string(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            text => text.with_context(|| path.display().to_string())?,
+        };
+        toml::from_str(&text).with_context(|| path.display().to_string())
+    }
+}
+
+fn path() -> Result<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|config| config.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(".config")))
+        .context("no home directory")?;
+    Ok(config.join("smelt-mux/config.toml"))
+}

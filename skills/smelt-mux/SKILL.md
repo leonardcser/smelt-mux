@@ -1,0 +1,50 @@
+---
+name: smelt-mux
+description: Start agents and terminals that the user sees in smelt-mux, on this machine or another one. Load when the user asks for agents on several machines, or for a server or a long command they can watch.
+---
+
+# Agents and terminals in smelt-mux
+
+smelt-mux shows the user every smelt session and every terminal of all their
+machines. Whatever you start with these commands appears there by itself, keeps
+running without you, and the user can open it and type in it.
+
+## Agents
+
+```bash
+smelt session start -C <dir> "task"                   # on this machine
+smelt session start --host <machine> -C <dir> "task"  # on another one
+```
+
+Both print the ID of the session: `<id>` here, `<machine>/<id>` elsewhere. Every
+other `smelt session` command takes that ID, such as:
+
+```bash
+smelt session list --host <machine>
+smelt session last <id>
+```
+
+- `<machine>` is a name that `ssh` knows. The machines of the user are in
+  `~/.config/smelt-mux/config.toml`. Ask when none was named.
+- `<dir>` is a directory of that machine. Check with `ssh <machine> ls <dir>`
+  when you are not sure.
+- An agent there does not know what you know. Give it the whole task.
+- Start only as many as the user asked for.
+
+## Terminals
+
+Use one for a program the user may want to look at, such as a server or a long
+build. Use your own shell for everything else.
+
+```bash
+smelt-mux terminal start --name server --cwd <dir> -- "npm run dev"
+smelt-mux terminal list
+smelt-mux terminal text <id>
+smelt-mux terminal stop <id>
+```
+
+On another machine, put `ssh <machine>` in front.
+
+- `text` prints the scrollback too, so pipe it through `tail`.
+- A program that ends leaves its last screen until you or the user stop it.
+- Stop only the ones you started.

@@ -1,0 +1,98 @@
+//! Where the things to show come from. A source knows one kind of them on one
+//! machine and can list, show, start and stop them. The app needs nothing else,
+//! so agents of another program are one more source.
+
+mod smelt;
+mod terminals;
+
+use std::future::Future;
+use std::pin::Pin;
+
+use smelt_pty::{Event, Terminal};
+
+use crate::machine::Machine;
+use crate::report::Load;
+
+pub use self::smelt::Smelt;
+pub use self::terminals::Terminals;
+
+pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type Events = Box<dyn Fn(Event) + Send + Sync>;
+
+pub trait Source: Send + Sync {
+    /// Names it in what the app saves.
+    fn name(&self) -> &'static str;
+
+    fn kind(&self) -> Kind;
+
+    /// Tells what runs, now and after every change, for ever.
+    fn watch(&self, tell: Box<dyn Fn(News) + Send + Sync>) -> Later<'_, ()>;
+
+    /// Shows one in a terminal of this process, which tells `events` what
+    /// happens in it.
+    fn show(&self, id: &str, events: Events) -> Result<Terminal, String>;
+
+    /// Starts one in a directory of the machine and returns its ID.
+    fn start(&self, cwd: &str) -> Later<'_, Result<String, String>>;
+
+    /// Brings back one that no longer runs, and returns the ID it has now.
+    fn revive(&self, id: &str, cwd: &str) -> Later<'_, Result<String, String>>;
+
+    fn stop(&self, id: &str) -> Later<'_, Result<(), String>>;
+}
+
+/// The sources of a machine.
+pub fn sources(machine: &Machine) -> Vec<Box<dyn Source>> {
+    vec![
+        Box::new(Smelt(machine.clone())),
+        Box::new(Terminals(machine.clone())),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Agent,
+    Terminal,
+}
+
+pub enum News {
+    Items(Vec<Item>),
+    /// How busy the machine is, and its home directory.
+    Machine(Load, String),
+    /// The source cannot tell for now, and why. What it told may still be so.
+    Lost(String),
+}
+
+/// An agent or a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    /// A second, shorter name.
+    pub slug: String,
+    pub project: String,
+    pub cwd: String,
+    /// Empty outside Git, or when the source does not know it.
+    pub branch: String,
+    /// The linked worktree it works in.
+    pub worktree: String,
+    pub state: State,
+    pub since_ms: u64,
+    pub created_at_ms: u64,
+    /// When it last finished something its user may want to see.
+    pub finished_at_ms: Option<u64>,
+    /// Its user looks at it, wherever that is.
+    pub watched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Working,
+    /// It waits for the user.
+    NeedsYou,
+    Idle,
+    /// Its whole task is done.
+    Completed,
+    /// Its program ended, and how.
+    Ended(String),
+}

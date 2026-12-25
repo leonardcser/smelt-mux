@@ -1,0 +1,274 @@
+//! Terminals that outlive whoever shows them. Each has a process of its own
+//! that runs its program, and that anyone can attach to over a socket.
+//!
+//! A terminal has three files in a private directory: its record, a lock that
+//! its process holds for as long as it lives, and the socket.
+
+mod holder;
+
+use std::fs::{self, File, TryLockError};
+use std::hash::{BuildHasher, RandomState};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use smelt_pty::Terminal;
+use tokio::net::UnixStream;
+use tokio::sync::Notify;
+use tokio::time::{sleep, timeout};
+
+use crate::places;
+
+pub use holder::run;
+
+/// How long a terminal may take to start, or to answer.
+const READY: Duration = Duration::from_secs(5);
+/// How long one may take to end. Its program gets two seconds of it.
+const END: Duration = Duration::from_secs(5);
+
+/// What a terminal is, for everyone who lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub pid: u32,
+    /// The directory it started in.
+    pub cwd: String,
+    /// The project of that directory, named like smelt does.
+    pub project: String,
+    /// Its name, if it was given one.
+    pub name: Option<String>,
+    /// The title its program set.
+    #[serde(default)]
+    pub title: String,
+    /// The program and its arguments, or nothing for a shell.
+    pub command: Vec<String>,
+    pub created_at_ms: u64,
+    /// How its program ended. A shell takes its terminal with it.
+    #[serde(default)]
+    pub exit: Option<String>,
+}
+
+/// What to run in a new terminal.
+#[derive(Clone, Debug, Default, clap::Args)]
+pub struct Start {
+    /// Directory to run in. Defaults to this one.
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+    /// Name to list it by.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Program to run instead of a shell. A single argument is a command line
+    /// for the shell.
+    #[arg(last = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
+}
+
+impl Start {
+    /// The directory to run in, which exists.
+    fn directory(&self) -> Result<PathBuf> {
+        let here = std::env::current_dir()?;
+        let directory = match &self.cwd {
+            None => here,
+            Some(cwd) => {
+                let home = std::env::home_dir().unwrap_or_default();
+                here.join(places::expand(&cwd.to_string_lossy(), &home))
+            }
+        };
+        let directory = directory
+            .canonicalize()
+            .with_context(|| format!("no such directory: {}", directory.display()))?;
+        if !directory.is_dir() {
+            bail!("not a directory: {}", directory.display());
+        }
+        Ok(directory)
+    }
+}
+
+/// The files of one terminal.
+struct Files {
+    record: PathBuf,
+    lock: PathBuf,
+    socket: PathBuf,
+    /// What its process prints, while it starts.
+    log: PathBuf,
+}
+
+impl Files {
+    fn of(id: &str) -> Result<Self> {
+        let directory = directory()?;
+        let file = |kind| directory.join(format!("{id}.{kind}"));
+        Ok(Self {
+            record: file("json"),
+            lock: file("lock"),
+            socket: file("sock"),
+            log: file("log"),
+        })
+    }
+
+    /// The record, if the terminal still lives. What a dead one left goes.
+    fn read(&self) -> Result<Option<Record>> {
+        let lock = match File::open(&self.lock) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            lock => lock?,
+        };
+        match lock.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+            Ok(()) => {
+                self.remove();
+                return Ok(None);
+            }
+        }
+        match fs::read(&self.record) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            record => Ok(Some(serde_json::from_slice(&record?)?)),
+        }
+    }
+
+    /// Replaces the record at once, so nobody reads half of it.
+    fn write(&self, record: &Record) -> Result<()> {
+        let staged = self.record.with_extension("new");
+        fs::write(&staged, serde_json::to_vec(record)?)?;
+        Ok(fs::rename(staged, &self.record)?)
+    }
+
+    fn remove(&self) {
+        for file in [&self.record, &self.socket, &self.log, &self.lock] {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
+/// Where smelt-mux keeps what it has to remember.
+pub fn state_dir() -> Result<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|state| state.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(".local/state")))
+        .context("no home directory")?;
+    private(state.join("smelt-mux"))
+}
+
+fn directory() -> Result<PathBuf> {
+    private(state_dir()?.join("terminals"))
+}
+
+/// Whoever reaches a socket types as the user, so only the user may.
+fn private(path: PathBuf) -> Result<PathBuf> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    Ok(path)
+}
+
+/// Starts a terminal and returns its ID once it can be attached to.
+pub async fn start(start: Start) -> Result<String> {
+    let id = format!("{:08x}", RandomState::new().hash_one(0) as u32);
+    let files = Files::of(&id)?;
+    let directory = start.directory()?;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["terminal", "run", &id]);
+    if let Some(name) = &start.name {
+        command.arg(format!("--name={name}"));
+    }
+    command.arg("--").args(&start.command);
+    command
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(File::create(&files.log)?);
+    smelt_control::detach(&mut command);
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + READY;
+    while files.read()?.is_none() {
+        let ended = child.try_wait()?.is_some();
+        if ended || Instant::now() > deadline {
+            let _ = child.kill();
+            let printed = fs::read_to_string(&files.log).unwrap_or_default();
+            files.remove();
+            match printed.trim() {
+                "" => bail!("the terminal did not start"),
+                printed => bail!("{}", printed.trim_start_matches("Error: ")),
+            }
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    let _ = fs::remove_file(&files.log);
+    Ok(id)
+}
+
+/// The terminals of this machine, oldest first.
+pub fn list() -> Result<Vec<Record>> {
+    let mut records = Vec::new();
+    for entry in fs::read_dir(directory()?)? {
+        let name = entry?.file_name();
+        let Some(id) = Path::new(&name)
+            .extension()
+            .filter(|kind| *kind == "json")
+            .and_then(|_| Path::new(&name).file_stem()?.to_str())
+        else {
+            continue;
+        };
+        records.extend(Files::of(id)?.read()?);
+    }
+    records.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+    Ok(records)
+}
+
+fn find(id: &str) -> Result<(Files, Record)> {
+    let known = |id: &str| id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !id.is_empty() && known(id) {
+        let files = Files::of(id)?;
+        if let Some(record) = files.read()? {
+            return Ok((files, record));
+        }
+    }
+    bail!("no terminal {id}")
+}
+
+/// Ends the program of a terminal, and the terminal with it.
+pub async fn stop(id: &str) -> Result<()> {
+    let (files, record) = find(id)?;
+    // SAFETY: only sends a signal. The process holds its lock, so the ID is its.
+    if unsafe { libc::kill(record.pid as libc::pid_t, libc::SIGTERM) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let ended = async {
+        while files.read()?.is_some() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    };
+    timeout(END, ended).await.context("it does not end")?
+}
+
+async fn open(id: &str) -> Result<UnixStream> {
+    let (files, _) = find(id)?;
+    Ok(UnixStream::connect(files.socket).await?)
+}
+
+/// Passes on what an attached terminal says over standard input and output.
+pub async fn connect(id: &str) -> Result<()> {
+    let mut stream = open(id).await?;
+    let mut stdio = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+    tokio::io::copy_bidirectional(&mut stdio, &mut stream).await?;
+    Ok(())
+}
+
+/// The scrollback and the screen of a terminal.
+pub async fn text(id: &str) -> Result<String> {
+    let stream = open(id).await?;
+    let shown = std::sync::Arc::new(Notify::new());
+    let tell = shown.clone();
+    let terminal = Terminal::attach(stream, move |_| tell.notify_one());
+    timeout(READY, shown.notified())
+        .await
+        .context("the terminal does not answer")?;
+    Ok(terminal.snapshot().text().trim_end().to_owned())
+}

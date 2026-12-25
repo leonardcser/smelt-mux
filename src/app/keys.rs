@@ -1,0 +1,620 @@
+//! The keys and what they do. A binding is one key or several in a row.
+
+use std::fmt;
+
+use anyhow::{Context, Result, bail};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::space::Direction;
+use crate::config::{Action, Config};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stroke {
+    code: KeyCode,
+    ctrl: bool,
+    alt: bool,
+}
+
+impl From<KeyEvent> for Stroke {
+    fn from(key: KeyEvent) -> Self {
+        let code = match key.code {
+            // A letter with shift is a capital one, however it arrives.
+            KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                KeyCode::Char(c.to_uppercase().next().unwrap_or(c))
+            }
+            code => code,
+        };
+        Self {
+            code,
+            ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+            alt: key.modifiers.contains(KeyModifiers::ALT),
+        }
+    }
+}
+
+impl Stroke {
+    /// The key as a terminal sends it.
+    pub fn event(self) -> KeyEvent {
+        let mut modifiers = KeyModifiers::NONE;
+        modifiers.set(KeyModifiers::CONTROL, self.ctrl);
+        modifiers.set(KeyModifiers::ALT, self.alt);
+        KeyEvent::new(self.code, modifiers)
+    }
+}
+
+impl fmt::Display for Stroke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.ctrl {
+            f.write_str("C-")?;
+        }
+        if self.alt {
+            f.write_str("M-")?;
+        }
+        match self.code {
+            KeyCode::Char(' ') => f.write_str("space"),
+            KeyCode::Char(c) => write!(f, "{c}"),
+            KeyCode::BackTab => f.write_str("S-tab"),
+            KeyCode::Up => f.write_str("↑"),
+            KeyCode::Down => f.write_str("↓"),
+            KeyCode::Left => f.write_str("←"),
+            KeyCode::Right => f.write_str("→"),
+            code => write!(f, "{}", format!("{code:?}").to_lowercase()),
+        }
+    }
+}
+
+/// Keys in a row, such as `gg` and `C-a c`.
+pub fn label(strokes: &[Stroke]) -> String {
+    let strokes: Vec<_> = strokes.iter().map(Stroke::to_string).collect();
+    let single = strokes.iter().all(|stroke| stroke.chars().count() == 1);
+    strokes.join(if single { "" } else { " " })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    // Everywhere.
+    Agents,
+    Projects,
+    Usage,
+    Find,
+    NextCall(bool),
+    LastProject,
+    CloseProject,
+    NewAgent,
+    Help,
+    Quit,
+    /// Passes the prefix on to the program.
+    SendPrefix,
+    // Windows and splits.
+    NewWindow {
+        at_end: bool,
+    },
+    NewTerminal,
+    SelectWindow(usize),
+    NextWindow(bool),
+    LastWindow,
+    RenameWindow,
+    MoveWindow,
+    CloseWindow,
+    Split(Direction),
+    Focus(Direction),
+    NextPane,
+    SwapPane(bool),
+    Resize(Direction),
+    Zoom,
+    BreakPane,
+    ClosePane,
+    Scroll,
+    OpenUrl,
+    // In the list.
+    Move(i32),
+    MoveGroup(bool),
+    HalfPage(bool),
+    First,
+    Last,
+    Open,
+    Type,
+    SwitchView,
+    ToggleRead,
+    ReadAll,
+    Stash,
+    Park,
+    Collapse,
+    CopyPath,
+    Stop,
+    Undo,
+    SelectMany,
+    Widen(i32),
+    Close,
+    Action(usize),
+}
+
+use Command::*;
+
+/// The commands by the names the config uses, with their usual keys and what
+/// they do.
+fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)> {
+    use Direction::*;
+    use Place::*;
+    vec![
+        (Front, "agents", Agents, "<prefix>j <M-j>", "agents"),
+        (Front, "projects", Projects, "<prefix>s", "projects"),
+        (Front, "usage", Usage, "<prefix>U", "usage"),
+        (Front, "find", Find, "<prefix>f", "find anything"),
+        (
+            Front,
+            "next-call",
+            NextCall(true),
+            "<prefix>i <M-n>",
+            "next agent that needs you",
+        ),
+        (
+            Front,
+            "last-project",
+            LastProject,
+            "<prefix>L",
+            "last project",
+        ),
+        (
+            Front,
+            "close-project",
+            CloseProject,
+            "<prefix>K",
+            "close project",
+        ),
+        (Front, "new-agent", NewAgent, "<prefix>a", "new agent"),
+        (
+            Front,
+            "new-window",
+            NewWindow { at_end: false },
+            "<prefix>c",
+            "new window",
+        ),
+        (
+            Front,
+            "new-window-at-end",
+            NewWindow { at_end: true },
+            "<prefix>C",
+            "new window at the end",
+        ),
+        (
+            Front,
+            "next-window",
+            NextWindow(true),
+            "<prefix>n",
+            "next window",
+        ),
+        (
+            Front,
+            "previous-window",
+            NextWindow(false),
+            "<prefix>p",
+            "previous window",
+        ),
+        (Front, "last-window", LastWindow, "<prefix>l", "last window"),
+        (
+            Front,
+            "rename-window",
+            RenameWindow,
+            "<prefix>,",
+            "rename window",
+        ),
+        (Front, "move-window", MoveWindow, "<prefix>.", "move window"),
+        (
+            Front,
+            "close-window",
+            CloseWindow,
+            "<prefix>&",
+            "close window",
+        ),
+        (
+            Front,
+            "split-right",
+            Split(Right),
+            "<prefix>%",
+            "split to the right",
+        ),
+        (
+            Front,
+            "split-down",
+            Split(Down),
+            "<prefix>\"",
+            "split below",
+        ),
+        (
+            Front,
+            "focus-left",
+            Focus(Left),
+            "<prefix><left>",
+            "pane on the left",
+        ),
+        (
+            Front,
+            "focus-right",
+            Focus(Right),
+            "<prefix><right>",
+            "pane on the right",
+        ),
+        (Front, "focus-up", Focus(Up), "<prefix><up>", "pane above"),
+        (
+            Front,
+            "focus-down",
+            Focus(Down),
+            "<prefix><down>",
+            "pane below",
+        ),
+        (Front, "next-pane", NextPane, "<prefix>o", "next pane"),
+        (
+            Front,
+            "swap-back",
+            SwapPane(false),
+            "<prefix>{",
+            "swap with the pane before",
+        ),
+        (
+            Front,
+            "swap-forward",
+            SwapPane(true),
+            "<prefix>}",
+            "swap with the pane after",
+        ),
+        (
+            Front,
+            "resize-left",
+            Resize(Left),
+            "<prefix><C-h> <prefix><C-left>",
+            "move the edge left",
+        ),
+        (
+            Front,
+            "resize-right",
+            Resize(Right),
+            "<prefix><C-l> <prefix><C-right>",
+            "move the edge right",
+        ),
+        (
+            Front,
+            "resize-up",
+            Resize(Up),
+            "<prefix><C-k> <prefix><C-up>",
+            "move the edge up",
+        ),
+        (
+            Front,
+            "resize-down",
+            Resize(Down),
+            "<prefix><C-j> <prefix><C-down>",
+            "move the edge down",
+        ),
+        (Front, "zoom", Zoom, "<prefix>z", "only this pane, and back"),
+        (
+            Front,
+            "break-pane",
+            BreakPane,
+            "<prefix>!",
+            "move the pane to a window",
+        ),
+        (Front, "close-pane", ClosePane, "<prefix>x", "close pane"),
+        (Front, "scroll", Scroll, "<prefix>[", "scroll and copy"),
+        (
+            Front,
+            "open-url",
+            OpenUrl,
+            "<prefix>u",
+            "open the last link",
+        ),
+        (Front, "help", Help, "<prefix>?", "keys"),
+        (Front, "quit", Quit, "<prefix>d", "quit, everything runs on"),
+        (
+            Front,
+            "send-prefix",
+            SendPrefix,
+            "<prefix><prefix>",
+            "send the prefix",
+        ),
+        (List, "down", Move(1), "j <down>", "down"),
+        (List, "up", Move(-1), "k <up>", "up"),
+        (List, "first", First, "gg", "first"),
+        (List, "last", Last, "G", "last"),
+        (
+            List,
+            "half-page-down",
+            HalfPage(true),
+            "<C-d>",
+            "half a page down",
+        ),
+        (
+            List,
+            "half-page-up",
+            HalfPage(false),
+            "<C-u>",
+            "half a page up",
+        ),
+        (List, "next-project", MoveGroup(true), "}", "next project"),
+        (
+            List,
+            "previous-project",
+            MoveGroup(false),
+            "{",
+            "previous project",
+        ),
+        (
+            List,
+            "next-call",
+            NextCall(true),
+            "n",
+            "next that needs you",
+        ),
+        (
+            List,
+            "previous-call",
+            NextCall(false),
+            "N",
+            "previous that needs you",
+        ),
+        (List, "open", Open, "<enter>", "open"),
+        (List, "type", Type, "i", "type in the preview"),
+        (List, "switch-view", SwitchView, "<tab>", "switch view"),
+        (List, "find", Find, "/", "find"),
+        (List, "new-agent", NewAgent, "a", "new agent"),
+        (List, "new-terminal", NewTerminal, "t", "new terminal"),
+        (List, "stop", Stop, "dd", "stop"),
+        (List, "undo", Undo, "u", "bring back what was stopped"),
+        (List, "select-many", SelectMany, "V", "select several"),
+        (
+            List,
+            "toggle-read",
+            ToggleRead,
+            "<space><space>",
+            "read or unread",
+        ),
+        (List, "read-all", ReadAll, "R", "mark all read"),
+        (List, "stash", Stash, "s", "stash"),
+        (List, "park", Park, "w <C-enter>", "park until done"),
+        (List, "collapse", Collapse, "h", "open or close a section"),
+        (List, "copy-path", CopyPath, "y", "copy the path"),
+        (List, "narrower", Widen(-4), "H", "narrower list"),
+        (List, "wider", Widen(4), "L", "wider list"),
+        (List, "help", Help, "?", "keys"),
+        (List, "close", Close, "q <esc>", "close"),
+    ]
+}
+
+/// Where a key works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// In front of the programs, and in the list too.
+    Front,
+    /// Only in the list.
+    List,
+}
+
+pub struct Binding {
+    pub place: Place,
+    pub strokes: Vec<Stroke>,
+    pub command: Command,
+    pub about: String,
+}
+
+pub struct Keymap {
+    pub prefix: Stroke,
+    pub bindings: Vec<Binding>,
+    pub actions: Vec<Action>,
+}
+
+/// What the strokes so far mean.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Match {
+    Run(Command),
+    /// More keys may follow.
+    Longer,
+    None,
+}
+
+impl Keymap {
+    pub fn new(config: &Config) -> Result<Self> {
+        let prefix = config.prefix.as_deref().unwrap_or("<C-a>");
+        let [prefix] = parse(prefix, None)?[..] else {
+            bail!("the prefix is a single key");
+        };
+        let mut map = Self {
+            prefix,
+            bindings: Vec::new(),
+            actions: config.actions.values().cloned().collect(),
+        };
+        for (place, _, command, keys, about) in commands() {
+            for keys in keys.split(' ') {
+                map.bind(place, parse(keys, Some(prefix))?, command.clone(), about);
+            }
+        }
+        // They count from one, and the last key is for the tenth.
+        for (index, number) in (1..=9).chain([0]).enumerate() {
+            let keys = parse(&format!("<prefix>{number}"), Some(prefix))?;
+            map.bind(Place::Front, keys, SelectWindow(index), "window by number");
+        }
+        for (place, keys) in [(Place::Front, &config.keys), (Place::List, &config.list)] {
+            for (keys, wanted) in keys {
+                let strokes = parse(keys, Some(prefix))?;
+                let known = commands().into_iter();
+                let (_, _, command, _, about) = known
+                    .into_iter()
+                    .find(|(at, name, ..)| *at == place && name == wanted)
+                    .with_context(|| format!("no such command: {wanted}"))?;
+                map.bind(place, strokes, command, about);
+            }
+        }
+        for (index, (keys, action)) in config.actions.iter().enumerate() {
+            let strokes = parse(keys, Some(prefix))?;
+            let place = if strokes[0] == prefix {
+                Place::Front
+            } else {
+                Place::List
+            };
+            let about = Some(&action.description).filter(|about| !about.is_empty());
+            map.bind(place, strokes, Action(index), about.unwrap_or(&action.cmd));
+        }
+        Ok(map)
+    }
+
+    /// Replaces what the same keys did.
+    fn bind(&mut self, place: Place, strokes: Vec<Stroke>, command: Command, about: &str) {
+        self.bindings
+            .retain(|known| known.place != place || known.strokes != strokes);
+        self.bindings.push(Binding {
+            place,
+            strokes,
+            command,
+            about: about.to_owned(),
+        });
+    }
+
+    pub fn find(&self, in_list: bool, strokes: &[Stroke]) -> Match {
+        let mut works = self
+            .bindings
+            .iter()
+            .filter(|binding| in_list || binding.place == Place::Front)
+            .filter(|binding| binding.strokes.starts_with(strokes));
+        match works.next() {
+            None => Match::None,
+            Some(first) => match std::iter::once(first)
+                .chain(works)
+                .find(|binding| binding.strokes.len() == strokes.len())
+            {
+                Some(binding) => Match::Run(binding.command.clone()),
+                None => Match::Longer,
+            },
+        }
+    }
+
+    /// The bindings that `strokes` may still become.
+    pub fn after<'a>(
+        &'a self,
+        in_list: bool,
+        strokes: &'a [Stroke],
+    ) -> impl Iterator<Item = &'a Binding> {
+        self.bindings
+            .iter()
+            .filter(move |binding| in_list || binding.place == Place::Front)
+            .filter(|binding| binding.strokes.starts_with(strokes))
+    }
+
+    /// The keys of a command, for hints.
+    pub fn keys(&self, place: Place, command: &Command) -> Option<String> {
+        let mut bound = self.bindings.iter();
+        bound
+            .find(|binding| binding.place == place && binding.command == *command)
+            .map(|binding| label(&binding.strokes))
+    }
+}
+
+/// Reads keys such as `gg`, `<C-d>` and `<prefix>c`.
+fn parse(keys: &str, prefix: Option<Stroke>) -> Result<Vec<Stroke>> {
+    let mut strokes = Vec::new();
+    let mut rest = keys;
+    while let Some(first) = rest.chars().next() {
+        let named = rest.strip_prefix('<').and_then(|after| {
+            // The key itself may be `>`.
+            let end = after.char_indices().skip(1).find(|(_, c)| *c == '>')?.0;
+            Some((&after[..end], &after[end + 1..]))
+        });
+        if let Some((name, after)) = named {
+            strokes.push(match (name, prefix) {
+                ("prefix", Some(prefix)) => prefix,
+                _ => parse_named(name).with_context(|| format!("unknown key <{name}>"))?,
+            });
+            rest = after;
+        } else {
+            strokes.push(Stroke {
+                code: KeyCode::Char(first),
+                ctrl: false,
+                alt: false,
+            });
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+    if strokes.is_empty() {
+        bail!("a binding needs a key");
+    }
+    Ok(strokes)
+}
+
+fn parse_named(name: &str) -> Option<Stroke> {
+    let (mut ctrl, mut alt, mut rest) = (false, false, name);
+    while let Some((modifier, after)) = rest.split_at_checked(2) {
+        match modifier {
+            "C-" => ctrl = true,
+            "M-" => alt = true,
+            _ => break,
+        }
+        rest = after;
+    }
+    let mut chars = rest.chars();
+    let code = match (chars.next(), chars.next()) {
+        (Some(c), None) => KeyCode::Char(c),
+        _ => match rest.to_ascii_lowercase().as_str() {
+            "enter" | "cr" => KeyCode::Enter,
+            "space" => KeyCode::Char(' '),
+            "tab" => KeyCode::Tab,
+            "s-tab" => KeyCode::BackTab,
+            "esc" => KeyCode::Esc,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "bs" | "backspace" => KeyCode::Backspace,
+            _ => return None,
+        },
+    };
+    Some(Stroke { code, ctrl, alt })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strokes(keys: &str) -> Vec<Stroke> {
+        parse(keys, parse_named("C-a")).unwrap()
+    }
+
+    #[test]
+    fn keys_are_read_in_vim_notation() {
+        assert_eq!(label(&strokes("<prefix>j")), "C-a j");
+        assert_eq!(label(&strokes("<space>gs")), "space g s");
+        assert_eq!(label(&strokes("<C-M-left><")), "C-M-← <");
+        assert!(parse("<nope>", None).is_err());
+        assert!(parse("", None).is_err());
+    }
+
+    #[test]
+    fn config_changes_keys_and_adds_actions() {
+        let config: Config = toml::from_str(
+            r#"
+            prefix = "<C-b>"
+            [keys]
+            "<M-x>" = "zoom"
+            [list]
+            "gg" = "last"
+            [actions."<space>gs"]
+            cmd = "smelt diff"
+            "#,
+        )
+        .unwrap();
+        let map = Keymap::new(&config).unwrap();
+        let find = |in_list, keys: &str| map.find(in_list, &parse(keys, Some(map.prefix)).unwrap());
+        assert_eq!(find(false, "<C-b>"), Match::Longer);
+        assert_eq!(
+            find(false, "<C-b>c"),
+            Match::Run(NewWindow { at_end: false })
+        );
+        assert_eq!(find(false, "<C-b>3"), Match::Run(SelectWindow(2)));
+        assert_eq!(find(false, "<M-x>"), Match::Run(Zoom));
+        assert_eq!(find(false, "j"), Match::None);
+        assert_eq!(find(true, "j"), Match::Run(Move(1)));
+        assert_eq!(find(true, "gg"), Match::Run(Last));
+        assert_eq!(find(true, "<space>g"), Match::Longer);
+        assert_eq!(find(true, "<space>gs"), Match::Run(Action(0)));
+
+        let wrong: Config = toml::from_str("[keys]\nx = 'nope'").unwrap();
+        assert!(Keymap::new(&wrong).is_err());
+    }
+}

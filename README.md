@@ -1,0 +1,129 @@
+# smelt-mux
+
+All your agents and terminals, on all your machines, in one terminal.
+
+The app runs on the machine in front of you and draws there. The agents and
+the terminals run where their code is, and run on when you close the app or
+lose the connection. Open it again and everything is where you left it.
+
+## Get started
+
+You need smelt and smelt-mux on every machine, and `ssh` to get from yours to
+the others. smelt-mux uses the branch `smelt-mux` of
+[smelt](https://github.com/leonardcser/smelt) for now. In this repository:
+
+```sh
+cargo install --locked --branch smelt-mux \
+  --git https://github.com/leonardcser/smelt smelt-agent
+cargo install --path . --locked
+```
+
+Name your other machines in `~/.config/smelt-mux/config.toml`, and run
+`smelt-mux`:
+
+```toml
+machines = ["dev", "gpu-box"]
+```
+
+[`config.example.toml`](config.example.toml) shows the rest.
+
+## What is what
+
+- An **agent** is a smelt session, whoever started it. You see the ones in the
+  background too.
+- A **terminal** is a shell or a program such as a server.
+- A **project** is a repository on a machine. It has **windows**, and each shows
+  one agent or terminal, or several side by side.
+
+## Keys
+
+The keys are those of tmux, with `C-a` as the prefix. Press it and wait to see
+what may follow, or `C-a ?` for all of them.
+
+| Key                         | What it does                             |
+| --------------------------- | ---------------------------------------- |
+| `C-a j` or `M-j`            | The list of agents, with a live preview  |
+| `C-a s`, `C-a U`            | The projects, the usage                  |
+| `C-a f`                     | Find an agent, a project or a directory  |
+| `C-a i` or `M-n`            | The next agent that needs you            |
+| `C-a a`, `C-a c`            | A new agent, a new terminal              |
+| `C-a %`, `C-a "`            | Split to the right, or below             |
+| `C-a 1` to `9`, `n` `p` `l` | Another window                           |
+| `C-a` with an arrow         | Another pane                             |
+| `C-a z`, `C-a x`            | Only this pane, close it                 |
+| `C-a [`                     | Scroll, select and copy with keys of vi  |
+| `C-a d`                     | Quit. Everything runs on                 |
+
+In the list, `enter` opens an agent, `i` types in its preview and `C-g` goes
+back. `space space` marks it read, `s` stashes it, `w` parks it until it is
+done, `dd` stops it and `u` brings it back. The mouse works everywhere.
+
+## Usage
+
+`C-a U` adds up the tokens and the cost of every session on every machine, by
+day, model, project and machine. It also shows how busy each machine is. The
+list shows that for the machine of the agent you select.
+
+## For agents
+
+An agent can start others, and terminals you can look at. They show up by
+themselves:
+
+```sh
+smelt session start --host gpu-box -C ~/dev/trainer "Find out why it diverges"
+smelt-mux terminal start --name server -- "npm run dev"
+```
+
+[`skills/smelt-mux`](skills/smelt-mux/SKILL.md) teaches them. Copy or link it
+into `~/.config/smelt/skills`.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph here [Your machine]
+    app[smelt-mux]
+    preview[smelt draws a session]
+    app --> preview
+  end
+  subgraph there [Another machine]
+    sessions[smelt sessions]
+    watch[smelt-mux watch]
+    terminals[terminals]
+    watch -.-> terminals
+  end
+  preview -- "ssh: what changes in the session" --> sessions
+  app -- "ssh: which sessions run, usage" --> sessions
+  app -- "ssh: load, which terminals run" --> watch
+  app -- "ssh: a terminal" --> terminals
+```
+
+There is no daemon. `smelt-mux watch` runs only while the app is connected. What
+stays are the sessions, and one small process for each terminal.
+
+It is built from the libraries of smelt: `smelt-control` finds, starts and
+watches sessions anywhere, `smelt-pty` runs, serves and shows terminals, and
+`smelt-term` draws. Agents of another program would be one more
+[`Source`](src/source/mod.rs).
+
+## Development
+
+```sh
+scripts/check
+```
+
+`cargo update smelt-control` moves to the latest commit of the smelt branch. To
+try changes of smelt before you push them, name your checkout of it in
+`.cargo/config.toml`, which Git ignores:
+
+```toml
+[patch."https://github.com/leonardcser/smelt"]
+smelt-control = { path = "../smelt/crates/control" }
+smelt-pty = { path = "../smelt/crates/pty" }
+smelt-style = { path = "../smelt/crates/style" }
+smelt-term = { path = "../smelt/crates/term" }
+smelt-worktree = { path = "../smelt/crates/worktree" }
+```
+
+This changes `Cargo.lock` too. Remove it again before you commit or run
+`scripts/check`.

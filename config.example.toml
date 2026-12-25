@@ -1,0 +1,40 @@
+# Copy to ~/.config/smelt-mux/config.toml. Everything is optional.
+
+# Your other machines, by the names `ssh` knows them by. smelt and smelt-mux
+# are installed on each. The same file works everywhere: a machine leaves
+# itself out.
+machines = ["dev"]
+
+# prefix = "<C-a>"
+
+# The directories the finder offers, besides agents and projects.
+[find]
+roots = ["~/dev", "~/.dotfiles"]
+depth = 6
+hidden = true
+
+# More keys for the commands that `?` shows. [keys] works everywhere, [list]
+# only in the list.
+[keys]
+"<M-j>" = "agents"
+
+[list]
+"<C-enter>" = "park"
+
+# Commands to run in the directory of what is selected.
+[actions."<space>gs"]
+cmd = "smelt diff"
+description = "review git changes"
+
+[actions."<space>ff"]
+cmd = "smelt files"
+description = "find files"
+
+[actions."<space>fs"]
+cmd = "smelt search"
+description = "search file contents"
+
+# The same in the main checkout, for an agent in a linked worktree.
+[actions."<space>gS"]
+cmd = 'cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && smelt diff'
+description = "review git changes in main"

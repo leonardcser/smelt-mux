@@ -1,0 +1,535 @@
+//! The windows of a project and how each is split. A pane shows one agent or
+//! terminal, which runs on without it, so all of this is only about looking.
+
+use serde::{Deserialize, Serialize};
+use smelt_term::layout::{Axis, SplitSize};
+use smelt_term::{LayoutTree, PaintId, Split, SplitOptions};
+
+/// An agent or a terminal, wherever it runs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Key {
+    pub machine: String,
+    pub source: String,
+    pub id: String,
+}
+
+/// A project on a machine, and the windows that are open for it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Space {
+    pub machine: String,
+    pub project: String,
+    /// Where new windows start.
+    pub dir: String,
+    #[serde(default)]
+    pub windows: Vec<Window>,
+    #[serde(default)]
+    pub active: usize,
+    /// The window that was active before.
+    #[serde(default)]
+    last: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Window {
+    /// The name its user gave it.
+    #[serde(default)]
+    pub name: Option<String>,
+    pub panes: Node,
+    pub focus: Key,
+    /// The focused pane covers the others.
+    #[serde(default)]
+    pub zoomed: bool,
+}
+
+/// How a window is split.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
+pub enum Node {
+    Pane(Pane),
+    Split(Split, Box<[Node; 2]>),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pane {
+    pub key: Key,
+    /// Where it works, to bring it back there.
+    pub cwd: String,
+    /// What it was called last, for while it does not run.
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Direction {
+    pub fn axis(self) -> Axis {
+        match self {
+            Self::Left | Self::Right => Axis::Horizontal,
+            Self::Up | Self::Down => Axis::Vertical,
+        }
+    }
+
+    /// Toward the second one of two panes.
+    pub fn forward(self) -> bool {
+        matches!(self, Self::Right | Self::Down)
+    }
+}
+
+impl Space {
+    pub fn new(machine: &str, project: &str, dir: &str) -> Self {
+        Self {
+            machine: machine.to_owned(),
+            project: project.to_owned(),
+            dir: dir.to_owned(),
+            windows: Vec::new(),
+            active: 0,
+            last: 0,
+        }
+    }
+
+    pub fn is(&self, machine: &str, project: &str) -> bool {
+        self.machine == machine && self.project == project
+    }
+
+    pub fn window(&self) -> Option<&Window> {
+        self.windows.get(self.active)
+    }
+
+    pub fn window_mut(&mut self) -> Option<&mut Window> {
+        self.windows.get_mut(self.active)
+    }
+
+    /// The window with the pane of `key`.
+    pub fn position(&self, key: &Key) -> Option<usize> {
+        let shows = |window: &Window| window.panes.find(key).is_some();
+        self.windows.iter().position(shows)
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.windows.len() && index != self.active {
+            self.last = std::mem::replace(&mut self.active, index);
+        }
+    }
+
+    pub fn select_last(&mut self) {
+        self.select(self.last);
+    }
+
+    pub fn select_next(&mut self, forward: bool) {
+        if let Some(count) = Some(self.windows.len()).filter(|count| *count > 0) {
+            let step = if forward { 1 } else { count - 1 };
+            self.select((self.active + step) % count);
+        }
+    }
+
+    /// Adds a window after the active one, or at the end.
+    pub fn add(&mut self, pane: Pane, at_end: bool) -> usize {
+        let index = if at_end || self.windows.is_empty() {
+            self.windows.len()
+        } else {
+            self.active + 1
+        };
+        self.insert(index, Window::new(pane));
+        index
+    }
+
+    fn insert(&mut self, index: usize, window: Window) {
+        for known in [&mut self.active, &mut self.last] {
+            if !self.windows.is_empty() && *known >= index {
+                *known += 1;
+            }
+        }
+        self.windows.insert(index, window);
+    }
+
+    /// Moves the active window to `index`.
+    pub fn move_to(&mut self, index: usize) {
+        if self.active < self.windows.len() {
+            let window = self.windows.remove(self.active);
+            self.active = index.min(self.windows.len());
+            self.windows.insert(self.active, window);
+            self.last = self.active;
+        }
+    }
+
+    pub fn close(&mut self, index: usize) {
+        if index >= self.windows.len() {
+            return;
+        }
+        self.windows.remove(index);
+        if self.last > index {
+            self.last -= 1;
+        }
+        if self.active == index {
+            // Back to where one came from, like tmux.
+            self.active = self.last;
+        } else if self.active > index {
+            self.active -= 1;
+        }
+        let end = self.windows.len().saturating_sub(1);
+        self.active = self.active.min(end);
+        self.last = self.last.min(end);
+    }
+
+    /// Takes the pane of `key` out, with its window if it was the only one.
+    pub fn remove(&mut self, key: &Key) {
+        if let Some(index) = self.position(key)
+            && !self.windows[index].remove(key)
+        {
+            self.close(index);
+        }
+    }
+
+    /// Gives the focused pane a window of its own.
+    pub fn break_out(&mut self) {
+        let Some(window) = self.window_mut() else {
+            return;
+        };
+        let key = window.focus.clone();
+        let pane = window.panes.find(&key).cloned();
+        if let Some(pane) = pane.filter(|_| window.remove(&key)) {
+            let index = self.add(pane, false);
+            self.select(index);
+        }
+    }
+
+    /// Shows `new` wherever `old` was.
+    pub fn rename(&mut self, old: &Key, new: &Key) {
+        for window in &mut self.windows {
+            let panes = window.panes.all_mut().into_iter();
+            for pane in panes.filter(|pane| pane.key == *old) {
+                pane.key = new.clone();
+            }
+            if window.focus == *old {
+                window.focus = new.clone();
+            }
+        }
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
+        self.windows.iter().flat_map(|window| window.panes.all())
+    }
+
+    pub fn panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
+        let windows = self.windows.iter_mut();
+        windows.flat_map(|window| window.panes.all_mut())
+    }
+}
+
+impl Window {
+    fn new(pane: Pane) -> Self {
+        Self {
+            name: None,
+            focus: pane.key.clone(),
+            panes: Node::Pane(pane),
+            zoomed: false,
+        }
+    }
+
+    /// Shows `pane` beside the focused one, and focuses it.
+    pub fn split(&mut self, axis: Axis, pane: Pane) {
+        let key = pane.key.clone();
+        self.panes.replace(&self.focus, |node| {
+            let children = Box::new([node, Node::Pane(pane)]);
+            Node::Split(divide(axis, SplitSize::default()), children)
+        });
+        self.focus = key;
+        self.zoomed = false;
+    }
+
+    /// False when it was the only pane, which stays.
+    fn remove(&mut self, key: &Key) -> bool {
+        if matches!(self.panes, Node::Pane(_)) {
+            return false;
+        }
+        let next = self.next(key, false);
+        self.panes.take_out(key);
+        if self.focus == *key {
+            self.focus = next;
+        }
+        self.zoomed = false;
+        true
+    }
+
+    /// The pane after `key`, or before it.
+    fn next(&self, key: &Key, forward: bool) -> Key {
+        let panes = self.panes.all();
+        let at = panes.iter().position(|pane| pane.key == *key).unwrap_or(0);
+        let step = if forward { 1 } else { panes.len() - 1 };
+        panes[(at + step) % panes.len()].key.clone()
+    }
+
+    pub fn focus_next(&mut self) {
+        self.focus = self.next(&self.focus, true);
+        self.zoomed = false;
+    }
+
+    /// Swaps the focused pane with the one after it, or before it.
+    pub fn swap(&mut self, forward: bool) {
+        let (focus, other) = (self.focus.clone(), self.next(&self.focus, forward));
+        let mut panes = self.panes.all_mut();
+        let at = |key: &Key| panes.iter().position(|pane| pane.key == *key);
+        if let (Some(a), Some(b)) = (at(&focus), at(&other))
+            && a != b
+        {
+            let first = panes[a].clone();
+            *panes[a] = panes[b].clone();
+            *panes[b] = first;
+        }
+    }
+
+    /// The panes to show, whose places [`Self::layout`] numbers in this order.
+    pub fn shown(&self) -> Vec<&Pane> {
+        let panes = self.panes.all().into_iter();
+        panes
+            .filter(|pane| !self.zoomed || pane.key == self.focus)
+            .collect()
+    }
+
+    /// The panes as leaves, numbered from `first`.
+    pub fn layout(&self, first: u64) -> LayoutTree {
+        if self.zoomed {
+            return LayoutTree::leaf(PaintId(first));
+        }
+        self.panes.layout(&mut { first })
+    }
+}
+
+impl Node {
+    pub fn all(&self) -> Vec<&Pane> {
+        match self {
+            Self::Pane(pane) => vec![pane],
+            Self::Split(_, children) => children.iter().flat_map(Self::all).collect(),
+        }
+    }
+
+    pub fn all_mut(&mut self) -> Vec<&mut Pane> {
+        match self {
+            Self::Pane(pane) => vec![pane],
+            Self::Split(_, children) => children.iter_mut().flat_map(Self::all_mut).collect(),
+        }
+    }
+
+    pub fn find(&self, key: &Key) -> Option<&Pane> {
+        self.all().into_iter().find(|pane| pane.key == *key)
+    }
+
+    fn replace(&mut self, key: &Key, with: impl FnOnce(Node) -> Node) {
+        match self {
+            Self::Pane(_) => {
+                let node = std::mem::replace(self, Self::empty());
+                *self = with(node);
+            }
+            Self::Split(_, children) => {
+                let child = children.iter_mut().find(|child| child.find(key).is_some());
+                if let Some(child) = child {
+                    child.replace(key, with);
+                }
+            }
+        }
+    }
+
+    /// Stands in for a node while it moves.
+    fn empty() -> Self {
+        Self::Pane(Pane {
+            key: Key {
+                machine: String::new(),
+                source: String::new(),
+                id: String::new(),
+            },
+            cwd: String::new(),
+            title: String::new(),
+        })
+    }
+
+    fn take_out(&mut self, key: &Key) {
+        let Self::Split(_, children) = self else {
+            return;
+        };
+        let is = |node: &Node| matches!(node, Self::Pane(pane) if pane.key == *key);
+        if let Some(gone) = children.iter().position(is) {
+            let kept = std::mem::replace(&mut children[1 - gone], Self::empty());
+            *self = kept;
+            return;
+        }
+        for child in children.iter_mut() {
+            child.take_out(key);
+        }
+    }
+
+    fn layout(&self, next: &mut u64) -> LayoutTree {
+        match self {
+            Self::Pane(_) => {
+                let leaf = LayoutTree::leaf(PaintId(*next));
+                *next += 1;
+                leaf
+            }
+            Self::Split(split, children) => {
+                let first = children[0].layout(next);
+                LayoutTree::split(split.clone(), first, children[1].layout(next))
+            }
+        }
+    }
+}
+
+fn divide(axis: Axis, size: SplitSize) -> Split {
+    let options = SplitOptions {
+        size,
+        minimum: [2, 2],
+        ..SplitOptions::default()
+    };
+    Split::new(axis, options)
+}
+
+/// A [`Node`] in the state file.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Saved {
+    Pane(Pane),
+    /// Side by side, or one above the other. The first one gets this part of a
+    /// thousand.
+    Beside(u16, Box<[Saved; 2]>),
+    Above(u16, Box<[Saved; 2]>),
+}
+
+const WHOLE: u16 = 1000;
+
+impl From<Saved> for Node {
+    fn from(saved: Saved) -> Self {
+        let (axis, part, children) = match saved {
+            Saved::Pane(pane) => return Self::Pane(pane),
+            Saved::Beside(part, children) => (Axis::Horizontal, part, children),
+            Saved::Above(part, children) => (Axis::Vertical, part, children),
+        };
+        let size = SplitSize::ratio(part, WHOLE).unwrap_or_default();
+        Self::Split(divide(axis, size), Box::new(children.map(Self::from)))
+    }
+}
+
+impl From<Node> for Saved {
+    fn from(node: Node) -> Self {
+        match node {
+            Node::Pane(pane) => Self::Pane(pane),
+            Node::Split(split, children) => {
+                let part = split.preferred_size().resolve(WHOLE);
+                let children = Box::new(children.map(Self::from));
+                match split.axis() {
+                    Axis::Horizontal => Self::Beside(part, children),
+                    Axis::Vertical => Self::Above(part, children),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(id: &str) -> Key {
+        Key {
+            machine: "m".into(),
+            source: "s".into(),
+            id: id.into(),
+        }
+    }
+
+    fn pane(id: &str) -> Pane {
+        Pane {
+            key: key(id),
+            cwd: "/".into(),
+            title: String::new(),
+        }
+    }
+
+    /// The panes of each window, the focused one in capitals and the active
+    /// window marked.
+    fn show(space: &Space) -> String {
+        let window = |(index, window): (usize, &Window)| {
+            let panes = window.panes.all().into_iter().map(|pane| {
+                if pane.key == window.focus {
+                    pane.key.id.to_uppercase()
+                } else {
+                    pane.key.id.clone()
+                }
+            });
+            let mark = if index == space.active { "*" } else { "" };
+            panes.collect::<String>() + mark
+        };
+        let windows: Vec<_> = space.windows.iter().enumerate().map(window).collect();
+        windows.join(" ")
+    }
+
+    #[test]
+    fn windows_open_close_and_move_like_in_tmux() {
+        let mut space = Space::new("m", "p", "/");
+        for id in ["a", "b", "c"] {
+            let index = space.add(pane(id), true);
+            space.select(index);
+        }
+        assert_eq!(show(&space), "A B C*");
+        space.select(0);
+        let index = space.add(pane("d"), false);
+        space.select(index);
+        assert_eq!(show(&space), "A D* B C");
+        space.select_last();
+        assert_eq!(show(&space), "A* D B C");
+        space.select_next(false);
+        assert_eq!(show(&space), "A D B C*");
+        space.move_to(1);
+        assert_eq!(show(&space), "A C* D B");
+        space.select(3);
+        space.close(0);
+        assert_eq!(show(&space), "C D B*");
+        space.remove(&key("b"));
+        assert_eq!(show(&space), "C* D");
+        space.close(0);
+        space.close(0);
+        assert_eq!(show(&space), "");
+    }
+
+    #[test]
+    fn panes_split_swap_and_leave() {
+        let mut space = Space::new("m", "p", "/");
+        space.add(pane("a"), true);
+        let window = space.window_mut().unwrap();
+        window.split(Axis::Horizontal, pane("b"));
+        window.split(Axis::Vertical, pane("c"));
+        window.focus = key("a");
+        window.swap(false);
+        assert_eq!(show(&space), "cbA*");
+        let window = space.window_mut().unwrap();
+        window.focus_next();
+        window.zoomed = true;
+        assert_eq!(window.shown().len(), 1);
+        assert_eq!(show(&space), "Cba*");
+        space.break_out();
+        assert_eq!(show(&space), "bA C*");
+        space.remove(&key("a"));
+        space.remove(&key("c"));
+        assert_eq!(show(&space), "B*");
+    }
+
+    #[test]
+    fn a_window_is_saved_with_its_splits() {
+        let mut space = Space::new("m", "p", "/");
+        space.add(pane("a"), true);
+        let window = space.window_mut().unwrap();
+        window.split(Axis::Horizontal, pane("b"));
+        window.split(Axis::Vertical, pane("c"));
+        if let Node::Split(split, _) = &window.panes {
+            split.set_preferred_size(SplitSize::ratio(60, 200).unwrap());
+        }
+        let saved = serde_json::to_value(&space).unwrap();
+        let read: Space = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), saved);
+        assert_eq!(saved["windows"][0]["panes"]["beside"][0], 300);
+        assert_eq!(show(&read), "abC*");
+    }
+}

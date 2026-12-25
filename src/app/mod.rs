@@ -1,0 +1,1087 @@
+//! Shows the agents and terminals of all machines in one terminal.
+//!
+//! [`App`] is what it knows and how that changes. `input` turns keys and the
+//! mouse into changes, `draw` shows the result, and `run` ties them to the
+//! terminal and to the machines.
+
+mod draw;
+mod finder;
+mod input;
+mod keys;
+mod rows;
+mod run;
+mod space;
+mod state;
+#[cfg(test)]
+mod tests;
+mod usage;
+mod views;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use smelt_control::{Program, UsageGroup, UsageQuery};
+use smelt_pty::Terminal;
+use smelt_style::style::Color;
+use smelt_term::layout::{Axis, SplitResizeMode, SplitSize};
+use smelt_term::{HitRegistry, ResolvedLayout, Split, SplitOptions};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::config::{Config, Find};
+use crate::machine::Machine;
+use crate::report::Load;
+use crate::source::{Item, Kind, News, Source, sources};
+
+use finder::{Candidate, Finder, Place};
+use keys::{Keymap, Stroke};
+use rows::{Row, Section, Tab};
+use space::{Direction, Key, Pane, Space};
+use state::Saved;
+use usage::{Period, Usage};
+use views::{Fate, Views};
+
+pub use run::run;
+
+/// How long a row is selected before its program shows, so going through the
+/// list does not start one for each.
+const REST: Duration = Duration::from_millis(80);
+
+/// The colors of the names of other machines, in the order of the config.
+const COLORS: [Color; 6] = [
+    Color::Cyan,
+    Color::Magenta,
+    Color::Blue,
+    Color::Yellow,
+    Color::Green,
+    Color::Red,
+];
+
+/// Something happened outside the app.
+pub enum Msg {
+    Input(crossterm::event::Event),
+    InputEnded(std::io::Error),
+    News {
+        machine: usize,
+        feed: usize,
+        news: News,
+    },
+    View(smelt_pty::Event),
+    Started {
+        machine: usize,
+        feed: usize,
+        cwd: String,
+        spot: Spot,
+        result: Result<String, String>,
+    },
+    Revived(Key, Result<String, String>),
+    Stopped(Key, Result<(), String>),
+    Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
+    Places(usize, Vec<String>),
+}
+
+/// Where something that starts will show.
+#[derive(Clone, Debug)]
+pub enum Spot {
+    Beside(Key, Direction),
+    Window {
+        machine: String,
+        project: String,
+        at_end: bool,
+    },
+    /// In a window of the project it turns out to be in.
+    Own,
+}
+
+/// A machine and what the app knows about it.
+pub struct Station {
+    pub machine: Machine,
+    /// Of its name. This machine goes without one.
+    pub color: Option<Color>,
+    pub load: Option<Load>,
+    pub feeds: Vec<Feed>,
+    home: String,
+    places: Vec<String>,
+}
+
+pub struct Feed {
+    source: Arc<dyn Source>,
+    pub link: Link,
+    /// How many are about to start.
+    starting: usize,
+}
+
+/// Whether a source tells what runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    Waiting,
+    Up,
+    Down(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// The active window of the project used last.
+    Front,
+    List,
+}
+
+/// A line of text that a command asks for.
+pub struct Prompt {
+    pub ask: Ask,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    WindowName,
+    WindowNumber,
+}
+
+/// A command that covers everything until it ends.
+pub struct Popup {
+    pub terminal: Terminal,
+    pub title: String,
+}
+
+/// Looking back in a terminal, to copy from it.
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    pub column: u16,
+    pub row: u16,
+    pub selecting: bool,
+}
+
+/// What is under the pointer.
+#[derive(Clone, Debug)]
+pub enum Hit {
+    Tab(Tab),
+    Row(usize),
+    Found(usize),
+    Window(usize),
+    Pane(Key),
+    Popup,
+    Period(Period),
+    /// A bar of the usage page.
+    Day(u64),
+}
+
+pub struct App {
+    pub stations: Vec<Station>,
+    pub keys: Keymap,
+    pub saved: Saved,
+    pub items: BTreeMap<Key, Item>,
+    pub views: Views,
+    pub usage: Usage,
+    pub period: Period,
+
+    pub screen: Screen,
+    pub tab: Tab,
+    pub rows: Vec<Row>,
+    pub cursor: usize,
+    /// The first row in view.
+    pub top: usize,
+    /// The other end of a selection of several rows.
+    pub anchor: Option<usize>,
+    pub sidebar: Split,
+    open_sections: HashSet<Section>,
+    moved: Instant,
+    /// Keys go to the preview.
+    pub typing: bool,
+
+    pub finder: Option<Finder>,
+    pub prompt: Option<Prompt>,
+    pub popup: Option<Popup>,
+    pub reading: Option<Reading>,
+    pub help: bool,
+    /// The keys of a binding so far.
+    pub strokes: Vec<Stroke>,
+    /// Until when the prefix still counts after a key that may repeat.
+    repeat: Option<Instant>,
+    /// Shows until the next key.
+    pub message: Option<String>,
+
+    /// Where things were in the last frame.
+    pub layout: ResolvedLayout,
+    pub hits: HitRegistry<Hit>,
+    /// The day of the usage page under the pointer.
+    pub hovered: Option<u64>,
+    pointer: input::Pointer,
+
+    /// Started here, and not told by their source yet.
+    fresh: HashSet<Key>,
+    /// To show as soon as its source tells what it is.
+    opening: Option<Key>,
+    reviving: HashSet<Key>,
+    stopping: HashSet<Key>,
+    /// Why some cannot show.
+    pub failed: HashMap<Key, String>,
+    /// What the user stopped and where it worked, the last one at the end.
+    stopped: Vec<(Key, String)>,
+    /// Text for the clipboard.
+    copied: Vec<String>,
+
+    /// The terminal around the app has the focus.
+    focused: bool,
+    unsaved: bool,
+    quit: bool,
+    find: Find,
+    tell: UnboundedSender<Msg>,
+}
+
+impl App {
+    pub fn new(config: Config, saved: Saved, tell: UnboundedSender<Msg>) -> Result<Self> {
+        let keys = Keymap::new(&config)?;
+        let here = Machine::here();
+        // The same config works on every machine.
+        let others = config.machines.iter().filter(|name| **name != here.name);
+        let others: Vec<_> = others.map(|name| Machine::over_ssh(name)).collect();
+        let stations = std::iter::once(here).chain(others);
+        let colors = std::iter::once(None).chain(COLORS.into_iter().cycle().map(Some));
+        let stations = stations.zip(colors).map(|(machine, color)| Station {
+            color,
+            load: None,
+            feeds: sources(&machine)
+                .into_iter()
+                .map(|source| Feed {
+                    source: source.into(),
+                    link: Link::Waiting,
+                    starting: 0,
+                })
+                .collect(),
+            home: String::new(),
+            places: Vec::new(),
+            machine,
+        });
+        let sidebar = SplitOptions {
+            size: SplitSize::Cells(saved.sidebar),
+            minimum: [24, 20],
+            resize_mode: SplitResizeMode::Cells,
+            ..SplitOptions::default()
+        };
+        let screen = match saved.spaces.is_empty() {
+            true => Screen::List,
+            false => Screen::Front,
+        };
+        Ok(Self {
+            stations: stations.collect(),
+            keys,
+            saved,
+            items: BTreeMap::new(),
+            views: Views::default(),
+            usage: Usage::default(),
+            period: Period::Month,
+            screen,
+            tab: Tab::Agents,
+            rows: Vec::new(),
+            cursor: 0,
+            top: 0,
+            anchor: None,
+            sidebar: Split::new(Axis::Horizontal, sidebar),
+            open_sections: HashSet::new(),
+            moved: Instant::now(),
+            typing: false,
+            finder: None,
+            prompt: None,
+            popup: None,
+            reading: None,
+            help: false,
+            strokes: Vec::new(),
+            repeat: None,
+            message: None,
+            layout: ResolvedLayout::default(),
+            hits: HitRegistry::new(),
+            hovered: None,
+            pointer: input::Pointer::default(),
+            fresh: HashSet::new(),
+            opening: None,
+            reviving: HashSet::new(),
+            stopping: HashSet::new(),
+            failed: HashMap::new(),
+            stopped: Vec::new(),
+            copied: Vec::new(),
+            focused: true,
+            unsaved: false,
+            quit: false,
+            find: config.find,
+            tell,
+        })
+    }
+
+    pub fn station(&self, name: &str) -> Option<&Station> {
+        let mut stations = self.stations.iter();
+        stations.find(|station| station.machine.name == name)
+    }
+
+    fn feed(&self, key: &Key) -> Option<&Feed> {
+        let mut feeds = self.station(&key.machine)?.feeds.iter();
+        feeds.find(|feed| feed.source.name() == key.source)
+    }
+
+    pub fn kind(&self, key: &Key) -> Option<Kind> {
+        Some(self.feed(key)?.source.kind())
+    }
+
+    /// The agents that run, without those the user stops.
+    fn agents(&self) -> impl Iterator<Item = (&Key, &Item)> {
+        let agents = self.items.iter();
+        agents
+            .filter(|(key, _)| self.kind(key) == Some(Kind::Agent) && !self.stopping.contains(key))
+    }
+
+    fn machine_names(&self) -> Vec<&str> {
+        let stations = self.stations.iter();
+        stations.map(|station| &*station.machine.name).collect()
+    }
+
+    /// The project in front.
+    pub fn space(&self) -> Option<&Space> {
+        self.saved.spaces.last()
+    }
+
+    fn space_mut(&mut self) -> Option<&mut Space> {
+        self.unsaved = true;
+        self.saved.spaces.last_mut()
+    }
+
+    /// What keys and commands are for: the focused pane, or the selected row.
+    pub fn target(&self) -> Option<Key> {
+        match self.screen {
+            Screen::Front => Some(self.space()?.window()?.focus.clone()),
+            Screen::List => match &self.finder {
+                Some(finder) => match &finder.selected()?.place {
+                    Place::Agent(key) => Some(key.clone()),
+                    Place::Space { machine, project } => {
+                        let mut spaces = self.saved.spaces.iter();
+                        let space = spaces.find(|space| space.is(machine, project))?;
+                        Some(space.window()?.focus.clone())
+                    }
+                    Place::Directory { .. } => None,
+                },
+                None => self.row_key(self.rows.get(self.cursor)?),
+            },
+        }
+    }
+
+    /// What a row previews.
+    fn row_key(&self, row: &Row) -> Option<Key> {
+        let window = match row {
+            Row::Agent(key) => return Some(key.clone()),
+            Row::Window(space, window) => &self.saved.spaces[*space].windows[*window],
+            Row::Space(space) => self.saved.spaces[*space].window()?,
+            _ => return None,
+        };
+        Some(window.focus.clone())
+    }
+
+    /// Where the keys go, if a program gets them.
+    fn typing_into(&self) -> Option<Key> {
+        let gets = self.screen == Screen::Front || self.typing;
+        self.target().filter(|_| gets && self.finder.is_none())
+    }
+
+    /// The machine and directory of what is selected or in front.
+    fn directory(&self) -> Option<(String, String)> {
+        let key = self.target().or_else(|| {
+            let window = self.space()?.window()?;
+            Some(window.focus.clone())
+        });
+        if let Some(key) = key {
+            let spaces = self.saved.spaces.iter();
+            let mut panes = spaces.flat_map(Space::panes);
+            let cwd = match self.items.get(&key) {
+                Some(item) => item.cwd.clone(),
+                None => panes.find(|pane| pane.key == key)?.cwd.clone(),
+            };
+            return Some((key.machine, cwd));
+        }
+        let here = &self.stations[0].machine;
+        let cwd = std::env::current_dir().ok()?;
+        Some((here.name.clone(), cwd.display().to_string()))
+    }
+}
+
+/// What the machines tell.
+impl App {
+    pub fn learn(&mut self, machine: usize, feed: usize, news: News) {
+        let station = &mut self.stations[machine];
+        let items = match news {
+            News::Machine(load, home) => {
+                (station.load, station.home) = (Some(load), home);
+                return;
+            }
+            News::Lost(error) => {
+                station.feeds[feed].link = Link::Down(error);
+                station.load = station.load.filter(|_| feed == 0);
+                return;
+            }
+            News::Items(items) => items,
+        };
+        let name = station.machine.name.clone();
+        let source = station.feeds[feed].source.name();
+        let was = std::mem::replace(&mut station.feeds[feed].link, Link::Up);
+        let is_ours = |key: &Key| key.machine == name && key.source == source;
+
+        let told: BTreeMap<Key, Item> = items
+            .into_iter()
+            .map(|item| {
+                let key = Key {
+                    machine: name.clone(),
+                    source: source.to_owned(),
+                    id: item.id.clone(),
+                };
+                (key, item)
+            })
+            .collect();
+        let gone = self.items.keys().filter(|key| is_ours(key));
+        let gone: Vec<_> = gone
+            .filter(|key| !told.contains_key(key))
+            .cloned()
+            .collect();
+        for key in gone {
+            self.items.remove(&key);
+            self.stopping.remove(&key);
+            // One that went while nobody watched can come back.
+            if was == Link::Up {
+                self.drop_pane(&key);
+            }
+        }
+        self.fresh.retain(|key| !told.contains_key(key));
+        for (key, item) in &told {
+            if item.watched {
+                self.unsaved |= self.saved.see(key, item);
+            }
+        }
+        for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
+            if let Some(item) = told.get(&pane.key)
+                && pane.title != item.title
+            {
+                pane.title.clone_from(&item.title);
+                self.unsaved = true;
+            }
+        }
+        let panes: HashSet<_> = self.panes().map(|pane| pane.key.clone()).collect();
+        self.saved.keep(&name, source, |id| {
+            let is = |key: &Key| is_ours(key) && key.id == id;
+            told.keys().any(is) || panes.iter().any(is)
+        });
+        self.items.extend(told);
+        self.adopt(machine, feed);
+        if let Some(key) = self.opening.take_if(|key| self.items.contains_key(key)) {
+            self.open(&key);
+        }
+        self.refresh();
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
+        self.saved.spaces.iter().flat_map(Space::panes)
+    }
+
+    /// Gives every terminal of a feed a window, whoever started it.
+    fn adopt(&mut self, machine: usize, feed: usize) {
+        let station = &self.stations[machine];
+        let feed = &station.feeds[feed];
+        let is_ours =
+            |key: &Key| key.machine == station.machine.name && key.source == feed.source.name();
+        // One that starts gets its place when that is done.
+        let starting = feed.starting > 0 || self.reviving.iter().any(is_ours);
+        if feed.source.kind() != Kind::Terminal || starting {
+            return;
+        }
+        let shown: HashSet<_> = self.panes().map(|pane| &pane.key).collect();
+        let new = self
+            .items
+            .keys()
+            .filter(|key| is_ours(key) && !shown.contains(key) && !self.stopping.contains(key));
+        for key in new.cloned().collect::<Vec<_>>() {
+            self.add_window(&key);
+        }
+    }
+
+    /// Adds a window with `key` to its project, and returns where that is.
+    fn add_window(&mut self, key: &Key) -> Option<usize> {
+        let item = self.items.get(key)?;
+        let pane = Pane {
+            key: key.clone(),
+            cwd: item.cwd.clone(),
+            title: item.title.clone(),
+        };
+        let mut spaces = self.saved.spaces.iter();
+        let known = spaces.position(|space| space.is(&key.machine, &item.project));
+        let at = known.unwrap_or_else(|| {
+            // At the start, as the one at the end is in front.
+            let space = Space::new(&key.machine, &item.project, &item.cwd);
+            self.saved.spaces.insert(0, space);
+            0
+        });
+        self.saved.spaces[at].add(pane, true);
+        self.unsaved = true;
+        Some(at)
+    }
+
+    pub fn started(
+        &mut self,
+        (machine, feed): (usize, usize),
+        cwd: String,
+        spot: Spot,
+        result: Result<String, String>,
+    ) {
+        let station = &mut self.stations[machine];
+        station.feeds[feed].starting -= 1;
+        let id = match result {
+            Ok(id) => id,
+            Err(error) => {
+                self.message = Some(format!("{}: {error}", station.machine.name));
+                self.adopt(machine, feed);
+                return;
+            }
+        };
+        let key = Key {
+            machine: station.machine.name.clone(),
+            source: station.feeds[feed].source.name().to_owned(),
+            id,
+        };
+        if !self.items.contains_key(&key) {
+            self.fresh.insert(key.clone());
+        }
+        let pane = Pane {
+            key: key.clone(),
+            cwd,
+            title: String::new(),
+        };
+        let placed = match spot {
+            Spot::Beside(beside, direction) => self.place_beside(&beside, direction, pane),
+            Spot::Window {
+                machine,
+                project,
+                at_end,
+            } => {
+                let mut spaces = self.saved.spaces.iter_mut();
+                let space = spaces.find(|space| space.is(&machine, &project));
+                space.map(|space| space.add(pane, at_end)).is_some()
+            }
+            Spot::Own => false,
+        };
+        self.adopt(machine, feed);
+        if placed || self.items.contains_key(&key) {
+            self.open(&key);
+        } else {
+            self.opening = Some(key);
+        }
+        self.refresh();
+    }
+
+    fn place_beside(&mut self, beside: &Key, direction: Direction, pane: Pane) -> bool {
+        for space in &mut self.saved.spaces {
+            if let Some(window) = space.position(beside) {
+                let window = &mut space.windows[window];
+                window.focus = beside.clone();
+                window.split(direction.axis(), pane);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn revived(&mut self, key: &Key, result: Result<String, String>) {
+        self.reviving.remove(key);
+        let id = match result {
+            Ok(id) => id,
+            Err(error) if self.panes().any(|pane| pane.key == *key) => {
+                self.failed.insert(key.clone(), error);
+                return;
+            }
+            Err(error) => {
+                self.message = Some(error);
+                return;
+            }
+        };
+        let new = Key { id, ..key.clone() };
+        for space in &mut self.saved.spaces {
+            space.rename(key, &new);
+        }
+        self.unsaved = true;
+        self.views.remove(key);
+        self.stopping.remove(&new);
+        if !self.items.contains_key(&new) {
+            self.fresh.insert(new);
+        }
+        self.refresh();
+    }
+
+    pub fn stopped(&mut self, key: &Key, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.stopping.remove(key);
+            self.message = Some(error);
+            self.refresh();
+        }
+    }
+
+    /// Closes the pane of something that ended, or that nobody wants to see.
+    fn drop_pane(&mut self, key: &Key) {
+        self.views.remove(key);
+        self.failed.remove(key);
+        for space in &mut self.saved.spaces {
+            space.remove(key);
+        }
+        self.unsaved = true;
+        self.saved.spaces.retain(|space| !space.windows.is_empty());
+        if self.saved.spaces.is_empty() && self.screen == Screen::Front {
+            self.show_list(Tab::Agents);
+        }
+    }
+
+    /// Makes the rows again, and keeps what is selected.
+    pub fn refresh(&mut self) {
+        let selected = self.rows.get(self.cursor).cloned();
+        let machines = self.machine_names();
+        self.rows = match self.tab {
+            Tab::Agents => rows::agents(
+                self.agents(),
+                &machines,
+                |key, item| self.saved.status(key, item),
+                |section| self.open_sections.contains(&section),
+            ),
+            Tab::Projects => rows::spaces(&self.saved.spaces, &machines),
+            Tab::Usage => Vec::new(),
+        };
+        let same = |row: &Row| match (row, &selected) {
+            (Row::Section(a, _), Some(Row::Section(b, _))) => a == b,
+            (row, Some(selected)) => row == selected,
+            _ => false,
+        };
+        let kept = self.rows.iter().position(same);
+        if kept.is_none() {
+            self.typing = false;
+            self.anchor = None;
+        }
+        self.cursor = kept.unwrap_or(self.cursor);
+        self.settle_cursor();
+        self.offer_places();
+    }
+
+    /// Puts the cursor on a row that can be selected.
+    fn settle_cursor(&mut self) {
+        let can = |&at: &usize| self.rows.get(at).is_some_and(Row::is_selectable);
+        let from = self.cursor.min(self.rows.len());
+        let next = (from..self.rows.len()).find(can);
+        self.cursor = next.or_else(|| (0..from).rev().find(can)).unwrap_or(0);
+    }
+}
+
+/// What the user does.
+impl App {
+    fn show_list(&mut self, tab: Tab) {
+        let front = self.target().filter(|_| self.screen == Screen::Front);
+        self.screen = Screen::List;
+        self.tab = tab;
+        self.typing = false;
+        self.finder = None;
+        self.reading = None;
+        self.anchor = None;
+        self.refresh();
+        if let Some(front) = front {
+            let keys = self.rows.iter().map(|row| match row {
+                Row::Space(_) => None,
+                row => self.row_key(row),
+            });
+            let keys: Vec<_> = keys.collect();
+            let is_front = |key: &Option<Key>| key.as_ref() == Some(&front);
+            // Without a row of its own, an agent of the same project will do.
+            let is_near = |key: &Option<Key>| {
+                let item = key
+                    .as_ref()
+                    .and_then(|key| Some((key, self.items.get(key)?)));
+                let space = self.space();
+                item.zip(space)
+                    .is_some_and(|((key, item), space)| space.is(&key.machine, &item.project))
+            };
+            let row = keys.iter().position(is_front);
+            if let Some(row) = row.or_else(|| keys.iter().position(is_near)) {
+                self.cursor = row;
+            }
+        }
+        // It is already in view, so its preview needs no rest.
+        self.moved = Instant::now() - REST;
+    }
+
+    fn show_front(&mut self) {
+        self.typing = false;
+        self.finder = None;
+        self.reading = None;
+        self.anchor = None;
+        if !self.saved.spaces.is_empty() {
+            self.screen = Screen::Front;
+        }
+    }
+
+    fn select_row(&mut self, row: usize) {
+        if row != self.cursor {
+            self.cursor = row;
+            self.typing = false;
+            self.moved = Instant::now();
+        }
+    }
+
+    /// Puts an open project in front.
+    fn go(&mut self, space: usize) {
+        if space < self.saved.spaces.len() {
+            let space = self.saved.spaces.remove(space);
+            self.saved.spaces.push(space);
+            self.unsaved = true;
+            self.show_front();
+        }
+    }
+
+    /// Puts an agent or a terminal in front, in a new window if it has none.
+    pub fn open(&mut self, key: &Key) {
+        let mut spaces = self.saved.spaces.iter();
+        let shown = spaces.position(|space| space.position(key).is_some());
+        let Some(at) = shown.or_else(|| self.add_window(key)) else {
+            return;
+        };
+        let space = &mut self.saved.spaces[at];
+        if let Some(window) = space.position(key) {
+            space.select(window);
+            space.windows[window].focus = key.clone();
+        }
+        self.go(at);
+    }
+
+    /// Starts something of `kind` in a directory.
+    fn start(&mut self, kind: Kind, machine: &str, cwd: String, spot: Spot) {
+        let is = |station: &Station| station.machine.name == machine;
+        let Some(at) = self.stations.iter().position(is) else {
+            self.message = Some(format!("{machine} is not in the config"));
+            return;
+        };
+        let feeds = &mut self.stations[at].feeds;
+        let Some(feed) = feeds.iter().position(|feed| feed.source.kind() == kind) else {
+            return;
+        };
+        feeds[feed].starting += 1;
+        let source = Arc::clone(&feeds[feed].source);
+        let tell = self.tell.clone();
+        tokio::spawn(async move {
+            let result = source.start(&cwd).await;
+            let _ = tell.send(Msg::Started {
+                machine: at,
+                feed,
+                cwd,
+                spot,
+                result,
+            });
+        });
+    }
+
+    fn stop(&mut self, key: &Key) {
+        let Some(feed) = self.feed(key) else { return };
+        let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
+        self.stopping.insert(key.clone());
+        if let Some(item) = self.items.get(&key) {
+            self.stopped.push((key.clone(), item.cwd.clone()));
+        }
+        tokio::spawn(async move {
+            let result = source.stop(&key.id).await;
+            let _ = tell.send(Msg::Stopped(key, result));
+        });
+    }
+
+    /// Brings back what was stopped last.
+    fn undo(&mut self) {
+        let Some((key, cwd)) = self.stopped.pop() else {
+            self.message = Some("nothing to bring back".into());
+            return;
+        };
+        self.revive(&key, cwd);
+    }
+
+    fn revive(&mut self, key: &Key, cwd: String) {
+        let Some(feed) = self.feed(key) else { return };
+        let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
+        self.reviving.insert(key.clone());
+        tokio::spawn(async move {
+            let result = source.revive(&key.id, &cwd).await;
+            let _ = tell.send(Msg::Revived(key, result));
+        });
+    }
+
+    /// Closes panes. An agent runs on without one, and a terminal ends.
+    fn close(&mut self, keys: Vec<Key>) {
+        for key in keys {
+            if self.kind(&key) == Some(Kind::Terminal) && self.items.contains_key(&key) {
+                self.stop(&key);
+            }
+            self.drop_pane(&key);
+        }
+        self.refresh();
+    }
+
+    /// Runs a command of the config in the directory of what is selected.
+    fn act(&mut self, action: usize) {
+        let action = &self.keys.actions[action];
+        let title = match &*action.description {
+            "" => action.cmd.clone(),
+            about => about.to_owned(),
+        };
+        let Some((machine, cwd)) = self.directory() else {
+            return;
+        };
+        let Some(station) = self.station(&machine) else {
+            return;
+        };
+        let program = station.machine.program(Program {
+            argv: ["sh", "-c", &action.cmd].map(str::to_owned).to_vec(),
+            cwd: Some(cwd),
+            ..Program::default()
+        });
+        let program = match program {
+            Ok(program) => program,
+            Err(error) => {
+                self.message = Some(error);
+                return;
+            }
+        };
+        let mut argv = program.argv.into_iter();
+        let command = smelt_pty::Command {
+            program: argv.next().unwrap_or_default(),
+            args: argv.collect(),
+            cwd: program.cwd.map(Into::into),
+            env: program.env,
+        };
+        let terminal = Terminal::spawn(command, self.events());
+        self.popup = Some(Popup { terminal, title });
+    }
+
+    fn events(&self) -> impl Fn(smelt_pty::Event) + Send + Sync + 'static {
+        let tell = self.tell.clone();
+        move |event| {
+            let _ = tell.send(Msg::View(event));
+        }
+    }
+}
+
+/// The finder.
+impl App {
+    fn start_finder(&mut self) {
+        let over_front = self.screen == Screen::Front;
+        if over_front || self.tab == Tab::Usage {
+            self.show_list(Tab::Agents);
+        }
+        self.typing = false;
+        self.finder = Some(Finder::new(self.candidates(), over_front));
+        for at in 0..self.stations.len() {
+            self.look_around(at);
+        }
+    }
+
+    /// Asks a machine for its directories.
+    fn look_around(&self, at: usize) {
+        let machine = self.stations[at].machine.clone();
+        let mut args = vec!["places".to_owned(), format!("--depth={}", self.find.depth)];
+        args.extend(self.find.roots.iter().map(|root| format!("--root={root}")));
+        args.extend(self.find.hidden.then(|| "--hidden".to_owned()));
+        let tell = self.tell.clone();
+        tokio::spawn(async move {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            if let Ok(printed) = machine.ask(&args).await {
+                // A login shell may print something first.
+                let places = printed.lines().filter(|line| line.starts_with(['~', '/']));
+                let _ = tell.send(Msg::Places(at, places.map(str::to_owned).collect()));
+            }
+        });
+    }
+
+    fn leave_finder(&mut self) {
+        if self.finder.take().is_some_and(|finder| finder.over_front) {
+            self.show_front();
+        }
+    }
+
+    fn offer_places(&mut self) {
+        if let Some(mut finder) = self.finder.take() {
+            finder.offer(self.candidates());
+            self.finder = Some(finder);
+        }
+    }
+
+    fn candidates(&self) -> Vec<Candidate> {
+        let prefix = |machine: &str| match self.station(machine).and_then(|at| at.color) {
+            Some(_) => format!("{machine}:"),
+            None => String::new(),
+        };
+        let agents = self.agents().map(|(key, item)| {
+            let status = self.saved.status(key, item);
+            Candidate {
+                text: format!("{}{}  {}", prefix(&key.machine), item.project, item.title),
+                near: if status.calls() { 72 } else { 54 },
+                place: Place::Agent(key.clone()),
+            }
+        });
+        let last = self.saved.spaces.len().saturating_sub(1);
+        let spaces = self.saved.spaces.iter().enumerate().rev();
+        let spaces = spaces.map(|(at, space)| Candidate {
+            text: format!("{}{}", prefix(&space.machine), space.project),
+            // One is already in the last project.
+            near: if at == last { 0 } else { 48 },
+            place: Place::Space {
+                machine: space.machine.clone(),
+                project: space.project.clone(),
+            },
+        });
+        let places = self.stations.iter().flat_map(|station| {
+            let machine = &station.machine.name;
+            station.places.iter().map(move |path| Candidate {
+                text: format!("{}{path}", prefix(machine)),
+                near: 0,
+                place: Place::Directory {
+                    machine: machine.clone(),
+                    path: path.clone(),
+                },
+            })
+        });
+        agents.chain(spaces).chain(places).collect()
+    }
+
+    /// Opens what the finder found, or the directory typed into it.
+    fn accept(&mut self) {
+        let Some(finder) = &self.finder else { return };
+        let place = finder.selected().map(|found| found.place.clone());
+        let Some(place) = place.or_else(|| self.typed_place(&finder.query)) else {
+            return;
+        };
+        match place {
+            Place::Agent(key) => self.open(&key),
+            Place::Space { machine, project } => {
+                let mut spaces = self.saved.spaces.iter();
+                if let Some(at) = spaces.position(|space| space.is(&machine, &project)) {
+                    self.go(at);
+                }
+            }
+            Place::Directory { machine, path } => {
+                self.leave_finder();
+                self.start(Kind::Terminal, &machine, path, Spot::Own);
+            }
+        }
+    }
+
+    fn typed_place(&self, query: &str) -> Option<Place> {
+        let (machine, path) = match query.split_once(':') {
+            Some((machine, path)) => (self.station(machine)?, path),
+            None => (&self.stations[0], query),
+        };
+        path.starts_with(['~', '/']).then(|| Place::Directory {
+            machine: machine.machine.name.clone(),
+            path: path.to_owned(),
+        })
+    }
+}
+
+/// The programs that show things.
+impl App {
+    /// What is in view, and which of it has the focus.
+    fn in_view(&self) -> (Vec<Key>, Option<Key>) {
+        if self.popup.is_some() || self.help {
+            return Default::default();
+        }
+        match self.screen {
+            Screen::Front => {
+                let Some(window) = self.space().and_then(Space::window) else {
+                    return Default::default();
+                };
+                let shown = window.shown().into_iter().map(|pane| pane.key.clone());
+                (shown.collect(), Some(window.focus.clone()))
+            }
+            Screen::List => {
+                let shown = self.target().filter(|_| self.tab != Tab::Usage);
+                let typing = shown.clone().filter(|_| self.typing);
+                (shown.into_iter().collect(), typing)
+            }
+        }
+    }
+
+    /// Runs the programs for what is in view. Returns when to look again, if
+    /// nothing happens before.
+    pub fn settle(&mut self) -> Option<Duration> {
+        let (visible, focus) = self.in_view();
+        let mut wait = None;
+        let rest = REST.saturating_sub(self.moved.elapsed());
+        for key in &visible {
+            if self.screen == Screen::List && self.views.get(key).is_none() && !rest.is_zero() {
+                wait = Some(rest);
+                continue;
+            }
+            self.show(key);
+        }
+        self.views.trim(&visible);
+        let focus = focus.filter(|_| self.focused);
+        self.views.focus(focus.as_ref());
+        if let Some(key) = &focus
+            && let Some(item) = self.items.get(key)
+            && self.saved.see(key, item)
+        {
+            self.unsaved = true;
+            self.refresh();
+        }
+        let (_, blank) = self.views.update();
+        if blank {
+            wait = Some(
+                wait.unwrap_or(Duration::MAX)
+                    .min(Duration::from_millis(100)),
+            );
+        }
+        wait
+    }
+
+    fn show(&mut self, key: &Key) {
+        let shown = self.views.touch(key);
+        let lost = self.views.get(key).map(|view| view.fate()) == Some(Fate::Lost);
+        if shown && !lost || self.failed.contains_key(key) {
+            return;
+        }
+        let Some(feed) = self.feed(key).filter(|feed| feed.link == Link::Up) else {
+            return;
+        };
+        if self.items.contains_key(key) || self.fresh.contains(key) {
+            match feed.source.show(&key.id, Box::new(self.events())) {
+                Ok(terminal) => self.views.insert(key.clone(), terminal),
+                Err(error) => {
+                    self.failed.insert(key.clone(), error);
+                }
+            }
+        } else if !self.reviving.contains(key) {
+            let cwd = self.panes().find(|pane| pane.key == *key);
+            if let Some(cwd) = cwd.map(|pane| pane.cwd.clone()) {
+                self.revive(key, cwd);
+            }
+        }
+    }
+
+    /// Shows again what ended or failed. False when it runs.
+    fn retry(&mut self, key: &Key) -> bool {
+        let fate = self.views.get(key).map(|view| view.fate());
+        let ended = matches!(fate, Some(Fate::Ended(_)));
+        if ended {
+            self.views.remove(key);
+        }
+        self.failed.remove(key).is_some() || ended
+    }
+
+    /// Why a pane cannot show anything for now.
+    pub fn trouble(&self, key: &Key) -> Option<String> {
+        if let Some(error) = self.failed.get(key) {
+            return Some(format!("{error} - enter tries again"));
+        }
+        if let Some(Fate::Ended(error)) = self.views.get(key).map(|view| view.fate()) {
+            let error = error.unwrap_or_else(|| "closed".into());
+            return Some(format!("{error} - enter opens it again"));
+        }
+        match self.feed(key).map(|feed| &feed.link) {
+            None => Some(format!("{} is not in the config", key.machine)),
+            Some(Link::Waiting) => Some(format!("connecting to {}", key.machine)),
+            Some(Link::Down(error)) => Some(format!("{}: {error}", key.machine)),
+            Some(Link::Up) => None,
+        }
+    }
+}

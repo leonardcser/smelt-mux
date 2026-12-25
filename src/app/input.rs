@@ -1,0 +1,1028 @@
+//! What keys and the mouse do.
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use smelt_pty::{Snapshot, Unit};
+use smelt_term::geometry::Rect;
+use smelt_term::layout::SplitSize;
+use smelt_term::{SplitPane, Surface};
+
+use super::draw::PANES;
+use super::keys::{Command, Match};
+use super::rows::{Row, Tab};
+use super::space::{Direction, Key, Space};
+use super::usage::Period;
+use super::{App, Ask, Hit, Prompt, Reading, Screen, Spot};
+use crate::source::Kind;
+
+/// How long the prefix still counts after a key that may repeat, like in tmux.
+const REPEAT: Duration = Duration::from_millis(500);
+/// How soon a click must follow another to count as one more.
+const CLICKS: Duration = Duration::from_millis(400);
+/// How many cells a key moves an edge by.
+const STEP: i32 = 5;
+/// How many rows one wheel step scrolls.
+const WHEEL: i32 = 3;
+
+/// What the mouse is doing.
+#[derive(Default)]
+pub struct Pointer {
+    held: Option<Held>,
+    /// Where the last press was, when, and how many there were in a row.
+    pressed: Option<((u16, u16), Instant, u8)>,
+}
+
+/// Where a drag goes until the button is up.
+#[derive(Clone)]
+enum Held {
+    /// To the program, which reads the mouse.
+    Program(Key),
+    /// It selects text. A plain click starts the selection when it moves.
+    Text { key: Key, started: bool },
+}
+
+impl App {
+    pub fn input(&mut self, surface: &mut Surface, event: Event) {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                self.message = None;
+                self.key(key);
+            }
+            Event::Mouse(event) => self.mouse(surface, event),
+            Event::Paste(text) => self.paste(&text),
+            Event::FocusGained => self.focused = true,
+            Event::FocusLost => {
+                self.focused = false;
+                let _ = surface.cancel_split_drag();
+            }
+            _ => {}
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if let Some(popup) = &self.popup {
+            popup.terminal.paste(text);
+        } else if let Some(prompt) = &mut self.prompt {
+            prompt.text.push_str(text.trim());
+        } else if let Some(finder) = &mut self.finder {
+            finder.change(|query| query.push_str(text.trim()));
+        } else if let Some(view) = self.typing_into().and_then(|key| self.views.get(&key)) {
+            view.terminal().paste(text);
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) {
+        if let Some(popup) = &self.popup {
+            if popup.terminal.is_running() {
+                popup.terminal.key(key);
+            } else {
+                self.popup = None;
+            }
+        } else if self.help {
+            self.help = false;
+        } else if self.prompt.is_some() {
+            self.answer(key);
+        } else if self.finder.is_some() && self.strokes.is_empty() && self.search(key) {
+        } else if self.reading.is_some() {
+            self.read(key);
+        } else {
+            self.stroke(key);
+        }
+    }
+
+    /// A key that may be part of a binding.
+    fn stroke(&mut self, key: KeyEvent) {
+        let is_ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
+        if self.typing && self.strokes.is_empty() && is_ctrl('g') {
+            self.typing = false;
+            return;
+        }
+        let in_list = self.screen == Screen::List && !self.typing;
+        if in_list && self.tab == Tab::Usage && self.strokes.is_empty() {
+            let at = Period::EACH
+                .iter()
+                .position(|period| *period == self.period);
+            let at = at.unwrap_or(0);
+            let to = match key.code {
+                KeyCode::Char('l') | KeyCode::Right => at + 1,
+                KeyCode::Char('h') | KeyCode::Left => at.saturating_sub(1),
+                _ => usize::MAX,
+            };
+            if to != usize::MAX {
+                self.period = Period::EACH[to.min(Period::EACH.len() - 1)];
+                return;
+            }
+        }
+        let repeats = self.repeat.take();
+        self.strokes.push(key.into());
+        let mut found = self.keys.find(in_list, &self.strokes);
+        let resizes = matches!(found, Match::Run(Command::Resize(_)));
+        if repeats.is_some_and(|until| Instant::now() > until || !resizes) {
+            // The prefix no longer counts.
+            self.strokes.drain(..1);
+            found = self.keys.find(in_list, &self.strokes);
+        }
+        match found {
+            Match::Longer => {}
+            Match::Run(command) => {
+                self.strokes.clear();
+                self.command(&command);
+                if matches!(command, Command::Resize(_)) {
+                    self.strokes.push(self.keys.prefix);
+                    self.repeat = Some(Instant::now() + REPEAT);
+                }
+            }
+            Match::None => {
+                let alone = self.strokes.len() == 1;
+                self.strokes.clear();
+                if let Some(target) = self.typing_into().filter(|_| alone) {
+                    let again = key.code == KeyCode::Enter && self.retry(&target);
+                    if let Some(view) = self.views.get(&target).filter(|_| !again) {
+                        view.terminal().key(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the prefix still counts only for a key that repeats.
+    pub fn is_repeating(&self) -> bool {
+        self.repeat.is_some()
+    }
+
+    pub fn command(&mut self, command: &Command) {
+        match command {
+            Command::Agents => self.toggle_list(Tab::Agents),
+            Command::Projects => self.toggle_list(Tab::Projects),
+            Command::Usage => self.toggle_list(Tab::Usage),
+            Command::Find => self.start_finder(),
+            Command::NextCall(forward) => self.next_call(*forward),
+            Command::LastProject => {
+                if let Some(last) = self.saved.spaces.len().checked_sub(2) {
+                    self.go(last);
+                }
+            }
+            Command::NewAgent => {
+                if let Some((machine, cwd)) = self.directory() {
+                    self.start(Kind::Agent, &machine, cwd, Spot::Own);
+                }
+            }
+            Command::NewTerminal => {
+                if let Some((machine, cwd)) = self.directory() {
+                    self.start(Kind::Terminal, &machine, cwd, Spot::Own);
+                }
+            }
+            Command::Help => self.help = true,
+            Command::Quit => self.quit = true,
+            Command::Close => {
+                if self.anchor.take().is_none() {
+                    self.show_front();
+                    self.quit = self.screen == Screen::List;
+                }
+            }
+            Command::Action(action) => self.act(*action),
+            Command::OpenUrl => self.open_url(),
+            command if self.list_command(command) => {}
+            command => self.window_command(command),
+        }
+    }
+
+    fn toggle_list(&mut self, tab: Tab) {
+        let shown = self.screen == Screen::List && self.tab == tab;
+        if shown && !self.typing && self.finder.is_none() {
+            self.show_front();
+        } else {
+            self.show_list(tab);
+        }
+    }
+
+    /// What `command` does with the project in front.
+    fn window_command(&mut self, command: &Command) {
+        if self.saved.spaces.is_empty() {
+            return;
+        }
+        self.show_front();
+        let target = self.target();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
+        let dir = space.dir.clone();
+        let machine = space.machine.clone();
+        match command {
+            Command::NewWindow { at_end } => {
+                let spot = Spot::Window {
+                    machine: machine.clone(),
+                    project: space.project.clone(),
+                    at_end: *at_end,
+                };
+                let (_, cwd) = self.directory().unwrap_or((machine.clone(), dir));
+                self.start(Kind::Terminal, &machine, cwd, spot);
+            }
+            Command::Split(direction) => {
+                if let (Some(key), Some((_, cwd))) = (target, self.directory()) {
+                    let spot = Spot::Beside(key, *direction);
+                    self.start(Kind::Terminal, &machine, cwd, spot);
+                }
+            }
+            Command::SelectWindow(index) => space.select(*index),
+            Command::NextWindow(forward) => space.select_next(*forward),
+            Command::LastWindow => space.select_last(),
+            Command::RenameWindow => {
+                let window = space.window();
+                let text = window.and_then(|window| window.name.clone());
+                self.prompt = Some(Prompt {
+                    ask: Ask::WindowName,
+                    text: text.unwrap_or_default(),
+                });
+            }
+            Command::MoveWindow => {
+                self.prompt = Some(Prompt {
+                    ask: Ask::WindowNumber,
+                    text: String::new(),
+                });
+            }
+            Command::CloseWindow => {
+                let window = space.window();
+                let panes = window.map(|window| window.panes.all());
+                let keys = panes.into_iter().flatten().map(|pane| pane.key.clone());
+                let keys = keys.collect();
+                self.close(keys);
+            }
+            Command::CloseProject => {
+                let keys = space.panes().map(|pane| pane.key.clone()).collect();
+                self.close(keys);
+            }
+            Command::ClosePane => self.close(target.into_iter().collect()),
+            Command::BreakPane => space.break_out(),
+            Command::Scroll => self.start_reading(),
+            Command::Focus(direction) => self.focus_beside(*direction),
+            Command::Resize(direction) => self.resize(*direction),
+            Command::SendPrefix => {
+                let view = target.and_then(|key| self.views.get(&key));
+                if let Some(view) = view {
+                    view.terminal().key(self.keys.prefix.event());
+                }
+            }
+            command => {
+                let Some(window) = space.window_mut() else {
+                    return;
+                };
+                match command {
+                    Command::NextPane => window.focus_next(),
+                    Command::SwapPane(forward) => window.swap(*forward),
+                    Command::Zoom => window.zoomed = !window.zoomed && window.panes.all().len() > 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Where the focused pane is, with its number in the layout.
+    fn focused_leaf(&self) -> Option<(smelt_term::PaintId, Rect)> {
+        let window = self.space()?.window()?;
+        let mut shown = window.shown().into_iter();
+        let at = shown.position(|pane| pane.key == window.focus)?;
+        let id = smelt_term::PaintId(PANES + at as u64);
+        Some((id, self.layout.leaf_rect(id)?))
+    }
+
+    fn focus_beside(&mut self, direction: Direction) {
+        let Some((_, from)) = self.focused_leaf() else {
+            return;
+        };
+        let overlap = |rect: Rect| match direction {
+            Direction::Left | Direction::Right => from
+                .bottom()
+                .min(rect.bottom())
+                .saturating_sub(from.y.max(rect.y)),
+            Direction::Up | Direction::Down => from
+                .right()
+                .min(rect.right())
+                .saturating_sub(from.x.max(rect.x)),
+        };
+        let distance = |rect: Rect| match direction {
+            Direction::Left => from.x.checked_sub(rect.right()),
+            Direction::Right => rect.x.checked_sub(from.right()),
+            Direction::Up => from.y.checked_sub(rect.bottom()),
+            Direction::Down => rect.y.checked_sub(from.bottom()),
+        };
+        let beside = self
+            .layout
+            .leaves()
+            .filter(|(id, rect)| id.0 >= PANES && overlap(*rect) > 0)
+            .filter_map(|(id, rect)| {
+                let far = distance(rect)?;
+                Some((far, std::cmp::Reverse(overlap(rect)), id.0 - PANES))
+            })
+            .min();
+        if let Some((_, _, at)) = beside
+            && let Some(window) = self.space_mut().and_then(Space::window_mut)
+        {
+            let key = window.shown().get(at as usize).map(|pane| pane.key.clone());
+            window.focus = key.unwrap_or_else(|| window.focus.clone());
+        }
+    }
+
+    /// Moves the edge of the focused pane that is on the right or below, or
+    /// the other one if that is the edge of the window.
+    fn resize(&mut self, direction: Direction) {
+        let Some((id, _)) = self.focused_leaf() else {
+            return;
+        };
+        let axis = direction.axis();
+        let mut splits = self.layout.splits().rev();
+        let split = splits
+            .find(|split| {
+                split.split.axis() == axis && split.pane_for_leaf(id) == Some(SplitPane::First)
+            })
+            .or_else(|| Some(self.layout.split_for_leaf(id, axis)?.0));
+        if let Some(split) = split {
+            let step = if direction.forward() { STEP } else { -STEP };
+            self.unsaved |= split.resize(SplitPane::First, step);
+        }
+    }
+
+    fn open_url(&mut self) {
+        let Some(view) = self.target().and_then(|key| self.views.get(&key)) else {
+            return;
+        };
+        let text = view.terminal().snapshot().text();
+        let Some(url) = last_url(&text) else {
+            self.message = Some("no link in sight".into());
+            return;
+        };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        // Over SSH the browser is elsewhere.
+        let opened = std::env::var_os("SSH_CONNECTION").is_none()
+            && tokio::process::Command::new(opener)
+                .arg(url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok();
+        if !opened {
+            self.copied.push(url.to_owned());
+            self.message = Some(format!("copied {url}"));
+        }
+    }
+}
+
+/// The list.
+impl App {
+    /// Whether `command` was one for the list.
+    fn list_command(&mut self, command: &Command) -> bool {
+        let page = i32::from(
+            self.layout
+                .leaf_rect(super::draw::LIST)
+                .map_or(0, |at| at.height),
+        );
+        match command {
+            Command::Move(step) => self.step(*step),
+            Command::HalfPage(down) => self.step(if *down { page / 2 } else { -page / 2 }),
+            Command::First => self.step(i32::MIN),
+            Command::Last => self.step(i32::MAX),
+            Command::MoveGroup(forward) => self.step_group(*forward),
+            Command::SwitchView => self.show_list(self.tab.next()),
+            Command::Open => self.open_row(),
+            Command::Type => {
+                self.typing = self.tab != Tab::Usage && self.target().is_some();
+                self.anchor = None;
+            }
+            Command::SelectMany => {
+                self.anchor = match self.anchor {
+                    None => Some(self.cursor),
+                    Some(_) => None,
+                };
+            }
+            Command::ToggleRead => self.mark(|saved, key, item| saved.toggle_read(key, item)),
+            Command::Stash => self.mark(|saved, key, _| saved.toggle_stash(key)),
+            Command::Park => self.mark(|saved, key, item| saved.toggle_park(key, item)),
+            Command::ReadAll => {
+                for (key, item) in &self.items {
+                    self.saved.see(key, item);
+                }
+                self.unsaved = true;
+                self.refresh();
+            }
+            Command::Collapse => self.collapse(),
+            Command::CopyPath => {
+                if let Some((_, cwd)) = self.directory() {
+                    self.message = Some(format!("copied {cwd}"));
+                    self.copied.push(cwd);
+                }
+            }
+            Command::Stop => self.stop_rows(),
+            Command::Undo => self.undo(),
+            Command::Widen(cells) => {
+                let width = i32::from(self.saved.sidebar) + cells;
+                let width = width.clamp(24, 200) as u16;
+                self.sidebar.set_preferred_size(SplitSize::Cells(width));
+                self.keep_sidebar();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn keep_sidebar(&mut self) {
+        if let SplitSize::Cells(width) = self.sidebar.preferred_size() {
+            self.saved.sidebar = width;
+            self.unsaved = true;
+        }
+    }
+
+    /// Moves the cursor by selectable rows.
+    fn step(&mut self, by: i32) {
+        let rows = self.rows.iter().enumerate();
+        let rows = rows.filter(|(_, row)| row.is_selectable());
+        let rows: Vec<_> = rows.map(|(at, _)| at).collect();
+        let Some(end) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let at = rows.iter().position(|at| *at == self.cursor).unwrap_or(0);
+        let to = (at as i32).saturating_add(by).clamp(0, end as i32);
+        self.select_row(rows[to as usize]);
+    }
+
+    /// Goes to the first row of the next project, or of the one before.
+    fn step_group(&mut self, forward: bool) {
+        let heads = self.rows.iter().enumerate();
+        let heads = heads.filter(|(_, row)| row.is_head());
+        // A head that cannot be selected stands for the row below it.
+        let mut firsts = heads.map(|(at, row)| at + usize::from(!row.is_selectable()));
+        let to = match forward {
+            true => firsts.find(|at| *at > self.cursor),
+            false => firsts.take_while(|at| *at < self.cursor).last(),
+        };
+        if let Some(to) = to {
+            self.select_row(to);
+        }
+    }
+
+    fn open_row(&mut self) {
+        match self.rows.get(self.cursor) {
+            Some(Row::Agent(key)) => self.open(&key.clone()),
+            Some(Row::Section(..)) => self.collapse(),
+            Some(Row::Space(space)) => self.go(*space),
+            Some(&Row::Window(space, window)) => {
+                self.saved.spaces[space].select(window);
+                self.go(space);
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a section, or closes the one the cursor is in.
+    fn collapse(&mut self) {
+        let above = self.rows.iter().enumerate().take(self.cursor + 1).rev();
+        let mut sections = above.filter_map(|(at, row)| match row {
+            Row::Section(section, _) => Some((at, *section)),
+            _ => None,
+        });
+        if let Some((at, section)) = sections.next() {
+            if !self.open_sections.remove(&section) {
+                self.open_sections.insert(section);
+            }
+            self.select_row(at);
+            self.refresh();
+        }
+    }
+
+    /// Whether a row is selected, alone or with others.
+    pub fn is_selected(&self, row: usize) -> bool {
+        let anchor = self.anchor.unwrap_or(self.cursor);
+        (anchor.min(self.cursor)..=anchor.max(self.cursor)).contains(&row)
+    }
+
+    fn selected_rows(&self) -> Vec<Row> {
+        let rows = self.rows.iter().enumerate();
+        let rows = rows.filter(|(at, _)| self.is_selected(*at));
+        rows.map(|(_, row)| row.clone()).collect()
+    }
+
+    /// Changes what the user thinks of the selected agents.
+    fn mark(&mut self, change: impl Fn(&mut super::state::Saved, &Key, &crate::source::Item)) {
+        for row in self.selected_rows() {
+            if let Row::Agent(key) = row
+                && let Some(item) = self.items.get(&key)
+            {
+                change(&mut self.saved, &key, item);
+            }
+        }
+        self.anchor = None;
+        self.unsaved = true;
+        // The cursor stays where it is when its agent goes elsewhere.
+        self.rows.clear();
+        self.refresh();
+    }
+
+    fn stop_rows(&mut self) {
+        let mut closed = Vec::new();
+        for row in self.selected_rows() {
+            match row {
+                Row::Agent(key) => self.stop(&key),
+                Row::Space(space) => {
+                    let panes = self.saved.spaces[space].panes();
+                    closed.extend(panes.map(|pane| pane.key.clone()));
+                }
+                Row::Window(space, window) => {
+                    let panes = self.saved.spaces[space].windows[window].panes.all();
+                    closed.extend(panes.into_iter().map(|pane| pane.key.clone()));
+                }
+                _ => {}
+            }
+        }
+        self.anchor = None;
+        self.close(closed);
+    }
+
+    /// Goes to the next agent that wants the user to look.
+    fn next_call(&mut self, forward: bool) {
+        if self.screen == Screen::List && self.tab != Tab::Agents {
+            self.show_list(Tab::Agents);
+        }
+        let from = self.target();
+        let machines = self.machine_names();
+        let status = |key: &Key, item: &_| self.saved.status(key, item);
+        let rows = super::rows::agents(self.agents(), &machines, status, |_| true);
+        let mut keys: Vec<Key> = rows
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Agent(key) => Some(key),
+                _ => None,
+            })
+            .collect();
+        if !forward {
+            keys.reverse();
+        }
+        let at = keys.iter().position(|key| Some(key) == from.as_ref());
+        keys.rotate_left(at.map_or(0, |at| at + 1));
+        let calls = |key: &&Key| status(key, &self.items[*key]).calls();
+        let Some(next) = keys.iter().find(calls).cloned() else {
+            self.message = Some("no agent needs you".into());
+            return;
+        };
+        if self.screen == Screen::Front {
+            self.open(&next);
+        } else if let Some(row) = self
+            .rows
+            .iter()
+            .position(|row| *row == Row::Agent(next.clone()))
+        {
+            self.select_row(row);
+        }
+    }
+}
+
+/// Lines of text.
+impl App {
+    fn answer(&mut self, key: KeyEvent) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.prompt = None,
+            KeyCode::Enter => {
+                let Some(Prompt { ask, text }) = self.prompt.take() else {
+                    return;
+                };
+                let Some(space) = self.space_mut() else {
+                    return;
+                };
+                match ask {
+                    Ask::WindowName => {
+                        if let Some(window) = space.window_mut() {
+                            window.name = Some(text).filter(|text| !text.is_empty());
+                        }
+                    }
+                    Ask::WindowNumber => match text.parse::<usize>() {
+                        Ok(number) if number > 0 => space.move_to(number - 1),
+                        _ => self.message = Some("windows count from 1".into()),
+                    },
+                }
+            }
+            _ => {
+                edit(&mut prompt.text, key);
+            }
+        }
+    }
+
+    /// Whether the finder takes the key.
+    fn search(&mut self, key: KeyEvent) -> bool {
+        let Some(finder) = &mut self.finder else {
+            return false;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.leave_finder(),
+            KeyCode::Char('c') if ctrl => self.leave_finder(),
+            KeyCode::Enter => self.accept(),
+            KeyCode::Up => finder.step(true),
+            KeyCode::Down => finder.step(false),
+            KeyCode::Char('p' | 'k') if ctrl => finder.step(true),
+            KeyCode::Char('n' | 'j') if ctrl => finder.step(false),
+            _ => {
+                let mut query = finder.query.clone();
+                if !edit(&mut query, key) {
+                    return false;
+                }
+                finder.change(|known| *known = query);
+            }
+        }
+        self.moved = Instant::now();
+        true
+    }
+}
+
+/// Whether `key` edits a line of text.
+fn edit(text: &mut String, key: KeyEvent) -> bool {
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char(c) if plain => text.push(c),
+        KeyCode::Char('u') if ctrl => text.clear(),
+        KeyCode::Char('w') if ctrl => cut_word(text),
+        KeyCode::Backspace if !plain => cut_word(text),
+        KeyCode::Backspace => {
+            text.pop();
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn cut_word(text: &mut String) {
+    let between = [' ', '/', ':'];
+    let word = text.trim_end_matches(between);
+    text.truncate(word.rfind(between).map_or(0, |at| at + 1));
+}
+
+/// Scrolling back and copying, with the keys of vi.
+impl App {
+    fn start_reading(&mut self) {
+        let Some((_, rect)) = self.focused_leaf() else {
+            return;
+        };
+        let Some(view) = self.target().and_then(|key| self.views.get(&key)) else {
+            return;
+        };
+        let snapshot = view.terminal().snapshot();
+        let (row, column) = snapshot.cursor;
+        let row = row.saturating_sub(snapshot.screen) as u16;
+        self.reading = Some(Reading {
+            column: column.min(rect.width.saturating_sub(1)),
+            row: row.min(rect.height.saturating_sub(1)),
+            selecting: false,
+        });
+    }
+
+    fn read(&mut self, key: KeyEvent) {
+        let view = self.target().and_then(|key| self.views.get(&key));
+        let (Some(mut at), Some(view), Some((_, rect))) = (self.reading, view, self.focused_leaf())
+        else {
+            self.reading = None;
+            return;
+        };
+        let terminal = view.terminal();
+        let height = rect.height.max(1);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let line = |row: u16| row_text(&terminal.snapshot(), terminal.scrolled(), row);
+        // Moves by rows, and scrolls at the edges.
+        let step = |at: &mut Reading, rows: i32| {
+            let to = i32::from(at.row) + rows;
+            let row = to.clamp(0, i32::from(height) - 1);
+            terminal.scroll(row - to);
+            at.row = row as u16;
+        };
+        match key.code {
+            KeyCode::Char('c') if ctrl => return self.stop_reading(None),
+            KeyCode::Esc if at.selecting => {
+                at.selecting = false;
+                terminal.unselect();
+            }
+            KeyCode::Char('q') | KeyCode::Esc => return self.stop_reading(None),
+            KeyCode::Char('y') | KeyCode::Enter => {
+                return self.stop_reading(terminal.selected());
+            }
+            KeyCode::Char('u') if ctrl => step(&mut at, -i32::from(height / 2)),
+            KeyCode::Char('d') if ctrl => step(&mut at, i32::from(height / 2)),
+            KeyCode::Char('b') if ctrl => step(&mut at, -i32::from(height)),
+            KeyCode::Char('f') if ctrl => step(&mut at, i32::from(height)),
+            KeyCode::PageUp => step(&mut at, -i32::from(height)),
+            KeyCode::PageDown => step(&mut at, i32::from(height)),
+            KeyCode::Char('k') | KeyCode::Up => step(&mut at, -1),
+            KeyCode::Char('j') | KeyCode::Down => step(&mut at, 1),
+            KeyCode::Char('g') => {
+                terminal.scroll(i32::MAX);
+                at.row = 0;
+            }
+            KeyCode::Char('G') => {
+                terminal.scroll_to_end();
+                at.row = height - 1;
+            }
+            KeyCode::Char('h') | KeyCode::Left => at.column = at.column.saturating_sub(1),
+            KeyCode::Char('l') | KeyCode::Right => at.column += 1,
+            KeyCode::Char('0') => at.column = 0,
+            KeyCode::Char('$') => {
+                let width = smelt_term::display_width(&line(at.row));
+                at.column = width.saturating_sub(1);
+            }
+            KeyCode::Char('w') => at.column = word(&line(at.row), at.column, true),
+            KeyCode::Char('b') => at.column = word(&line(at.row), at.column, false),
+            KeyCode::Char(c @ ('v' | 'V' | ' ')) => {
+                at.selecting = c == 'V' || !at.selecting;
+                terminal.unselect();
+                if at.selecting {
+                    let unit = if c == 'V' { Unit::Line } else { Unit::Cell };
+                    terminal.select_from(at.column, at.row, unit);
+                }
+            }
+            _ => {}
+        }
+        at.column = at.column.min(rect.width.saturating_sub(1));
+        if at.selecting {
+            terminal.select_to(at.column, at.row);
+        }
+        self.reading = Some(at);
+    }
+
+    fn stop_reading(&mut self, copied: Option<String>) {
+        self.reading = None;
+        if let Some(view) = self.target().and_then(|key| self.views.get(&key)) {
+            view.terminal().unselect();
+            view.terminal().scroll_to_end();
+        }
+        self.copied.extend(copied.filter(|text| !text.is_empty()));
+    }
+}
+
+/// The text of a row in view.
+fn row_text(snapshot: &Snapshot, scrolled: usize, row: u16) -> String {
+    let at = (snapshot.screen + usize::from(row)).checked_sub(scrolled);
+    let line = at.and_then(|at| snapshot.lines.get(at));
+    line.map_or_else(String::new, |line| line.text.clone())
+}
+
+/// The column of the next word of `line`, or of the one before.
+fn word(line: &str, column: u16, forward: bool) -> u16 {
+    let mut starts = Vec::new();
+    let (mut at, mut between) = (0, true);
+    for c in line.chars() {
+        if between && !c.is_whitespace() {
+            starts.push(at);
+        }
+        between = c.is_whitespace();
+        at += smelt_term::display_width(c.encode_utf8(&mut [0; 4]));
+    }
+    let mut starts = starts.into_iter();
+    match forward {
+        true => starts
+            .find(|start| *start > column)
+            .unwrap_or(at.saturating_sub(1)),
+        false => starts
+            .take_while(|start| *start < column)
+            .last()
+            .unwrap_or(0),
+    }
+}
+
+/// The last link in a text, without what usually follows one.
+fn last_url(text: &str) -> Option<&str> {
+    let at = text.rfind("https://").max(text.rfind("http://"))?;
+    let end = |c: char| c.is_whitespace() || c.is_control() || "\"'<>`│".contains(c);
+    let url = text[at..].split(end).next()?;
+    Some(url.trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '!', '?']))
+}
+
+/// The mouse.
+impl App {
+    fn mouse(&mut self, surface: &mut Surface, event: MouseEvent) {
+        if let Some(response) = surface.handle_mouse(event) {
+            if response.ended() && response.changed {
+                self.keep_sidebar();
+            }
+            return;
+        }
+        let up = matches!(event.kind, MouseEventKind::Up(_));
+        if let Some(held) = self.pointer.held.clone() {
+            self.drag(held, event);
+            if up {
+                self.pointer.held = None;
+            }
+            return;
+        }
+        let hit = self.hits.hit(event.column, event.row).cloned();
+        self.hovered = match hit {
+            Some(Hit::Day(day)) => Some(day),
+            _ => None,
+        };
+        let Some(hit) = hit else { return };
+        let pressed = matches!(event.kind, MouseEventKind::Down(MouseButton::Left));
+        let wheel = match event.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            _ => 0,
+        };
+        match hit {
+            Hit::Popup => {
+                if let (Some(popup), Some(rect)) = (&self.popup, self.hit_rect(event)) {
+                    popup.terminal.mouse(local(event, rect));
+                }
+            }
+            Hit::Pane(key) => self.pane_mouse(key, event),
+            Hit::Row(_) if wheel != 0 => self.step(wheel),
+            Hit::Found(_) if wheel != 0 => {
+                if let Some(finder) = &mut self.finder {
+                    finder.step(wheel < 0);
+                    self.moved = Instant::now();
+                }
+            }
+            _ if !pressed => {}
+            Hit::Day(_) => {}
+            Hit::Tab(tab) => self.show_list(tab),
+            Hit::Period(period) => self.period = period,
+            Hit::Window(window) => {
+                if let Some(space) = self.space_mut() {
+                    space.select(window);
+                }
+                self.show_front();
+            }
+            Hit::Found(row) => {
+                if let Some(finder) = &mut self.finder {
+                    finder.cursor = row;
+                    self.accept();
+                }
+            }
+            Hit::Row(row) => {
+                let again = row == self.cursor && !self.typing;
+                self.typing = false;
+                self.anchor = None;
+                self.select_row(row);
+                if again || matches!(self.rows.get(row), Some(Row::Section(..))) {
+                    self.open_row();
+                }
+            }
+        }
+    }
+
+    fn hit_rect(&self, event: MouseEvent) -> Option<Rect> {
+        let mut hits = self.hits.entries();
+        let hit = hits.find(|(rect, _)| rect.contains(event.column, event.row));
+        hit.map(|(rect, _)| rect)
+    }
+
+    fn pane_rect(&self, key: &Key) -> Option<Rect> {
+        let mut hits = self.hits.entries();
+        let hit = hits.find(|(_, hit)| matches!(hit, Hit::Pane(pane) if pane == key));
+        hit.map(|(rect, _)| rect)
+    }
+
+    fn pane_mouse(&mut self, key: Key, event: MouseEvent) {
+        let pressed = matches!(event.kind, MouseEventKind::Down(_));
+        if pressed {
+            self.message = None;
+            self.focus_pane(&key);
+        }
+        let (Some(rect), Some(view)) = (self.pane_rect(&key), self.views.get(&key)) else {
+            return;
+        };
+        let terminal = view.terminal();
+        let at = local(event, rect);
+        // While one reads, the program does not get the mouse.
+        if self.reading.is_none() && terminal.mouse(at) {
+            if pressed {
+                self.pointer.held = Some(Held::Program(key));
+            }
+            return;
+        }
+        match event.kind {
+            MouseEventKind::ScrollUp => terminal.scroll(WHEEL),
+            MouseEventKind::ScrollDown => terminal.scroll(-WHEEL),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let place = (event.column, event.row);
+                let clicks = match self.pointer.pressed {
+                    Some((last, when, clicks)) if last == place && when.elapsed() < CLICKS => {
+                        clicks % 3 + 1
+                    }
+                    _ => 1,
+                };
+                self.pointer.pressed = Some((place, Instant::now(), clicks));
+                terminal.unselect();
+                let unit = match clicks {
+                    1 => None,
+                    2 => Some(Unit::Word),
+                    _ => Some(Unit::Line),
+                };
+                if let Some(unit) = unit {
+                    terminal.select_from(at.column, at.row, unit);
+                    terminal.select_to(at.column, at.row);
+                }
+                let started = unit.is_some();
+                self.pointer.held = Some(Held::Text { key, started });
+            }
+            _ => {}
+        }
+    }
+
+    fn focus_pane(&mut self, key: &Key) {
+        if self.screen == Screen::List {
+            self.typing = self.finder.is_none();
+        } else if let Some(window) = self.space_mut().and_then(Space::window_mut)
+            && window.focus != *key
+        {
+            window.focus = key.clone();
+            self.reading = None;
+        }
+    }
+
+    fn drag(&mut self, held: Held, event: MouseEvent) {
+        let (Held::Program(key) | Held::Text { key, .. }) = &held;
+        let (Some(rect), Some(view)) = (self.pane_rect(key), self.views.get(key)) else {
+            return;
+        };
+        let terminal = view.terminal();
+        let at = local(event, rect);
+        let Held::Text { started, .. } = held else {
+            terminal.mouse(at);
+            return;
+        };
+        match event.kind {
+            MouseEventKind::Drag(_) => {
+                if !started && let Some(((column, row), ..)) = self.pointer.pressed {
+                    let from = (column.saturating_sub(rect.x), row.saturating_sub(rect.y));
+                    terminal.select_from(from.0, from.1, Unit::Cell);
+                    let key = key.clone();
+                    self.pointer.held = Some(Held::Text { key, started: true });
+                }
+                if event.row < rect.y {
+                    terminal.scroll(1);
+                } else if event.row >= rect.bottom() {
+                    terminal.scroll(-1);
+                }
+                terminal.select_to(at.column, at.row);
+            }
+            MouseEventKind::Up(_) if started => {
+                let text = terminal.selected().filter(|text| !text.is_empty());
+                self.copied.extend(text);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `event` in the cells of `rect`, at its edge if it is outside.
+fn local(event: MouseEvent, rect: Rect) -> MouseEvent {
+    let within = |at: u16, start: u16, size: u16| {
+        let at = at.saturating_sub(start);
+        at.min(size.saturating_sub(1))
+    };
+    MouseEvent {
+        column: within(event.column, rect.x, rect.width),
+        row: within(event.row, rect.y, rect.height),
+        ..event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_link_is_found_without_punctuation() {
+        let text = "see https://a.b/c and\n(http://localhost:80/x?y=1). Done";
+        assert_eq!(last_url(text), Some("http://localhost:80/x?y=1"));
+        assert_eq!(last_url("nothing"), None);
+    }
+
+    #[test]
+    fn a_line_is_edited_by_letters_and_words() {
+        let mut text = String::from("~/dev/smelt");
+        let key = |code, modifiers| KeyEvent::new(code, modifiers);
+        edit(&mut text, key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(text, "~/dev/");
+        edit(&mut text, key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(text, "~/");
+        edit(&mut text, key(KeyCode::Char('é'), KeyModifiers::NONE));
+        edit(&mut text, key(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(text, "~/");
+    }
+
+    #[test]
+    fn words_are_found_in_both_directions() {
+        let line = "ab  漢字 cd";
+        assert_eq!(word(line, 0, true), 4);
+        assert_eq!(word(line, 4, true), 9);
+        assert_eq!(word(line, 9, false), 4);
+        assert_eq!(word(line, 9, true), 10);
+    }
+}

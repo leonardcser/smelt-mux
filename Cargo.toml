@@ -1,0 +1,25 @@
+[package]
+name = "smelt-mux"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+crossterm = { version = "0.29", features = ["osc52"] }
+ignore = "0.4.35"
+libc = "0.2.192"
+nucleo-matcher = "0.3.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+smelt-control = { git = "https://github.com/leonardcser/smelt", branch = "smelt-mux", version = "0.0.0-dev" }
+smelt-pty = { git = "https://github.com/leonardcser/smelt", branch = "smelt-mux", version = "0.0.0-dev" }
+smelt-style = { git = "https://github.com/leonardcser/smelt", branch = "smelt-mux", version = "0.7.0" }
+smelt-term = { git = "https://github.com/leonardcser/smelt", branch = "smelt-mux", version = "0.11.0" }
+smelt-worktree = { git = "https://github.com/leonardcser/smelt", branch = "smelt-mux", version = "0.0.0-dev" }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "process", "signal", "sync", "time"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
