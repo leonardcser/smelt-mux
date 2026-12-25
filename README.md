@@ -62,6 +62,10 @@ them.
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
 
+A new agent takes what you type at once, while its session still starts. If that
+fails, your text stays and `enter` tries again. For this, smelt-mux keeps one
+more `smelt` running for every machine it is connected to.
+
 Closing asks first when something still runs there: a terminal ends with its
 pane, and an agent runs on. `y` closes it, any other key does not.
 

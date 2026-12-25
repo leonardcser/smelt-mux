@@ -26,7 +26,7 @@ use crate::source::{Item, Kind, State};
 
 pub const LIST: PaintId = PaintId(1);
 pub const PREVIEW: PaintId = PaintId(2);
-const STATUS: PaintId = PaintId(3);
+pub const STATUS: PaintId = PaintId(3);
 const PAGE: PaintId = PaintId(4);
 const POPUP: PaintId = PaintId(5);
 /// The first pane of the window in front.

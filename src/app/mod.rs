@@ -48,7 +48,7 @@ use keys::{Checkout, Job, Keymap, Stroke};
 use question::Question;
 use rows::{Row, Section, Tab};
 use space::{Key, Pane, Space};
-use start::{Launch, Spot};
+use start::{Beginning, Launch, Spot};
 use state::{Marked, Saved};
 use usage::{Measure, Period, Span, Usage};
 use views::{Fate, Views};
@@ -230,8 +230,10 @@ pub struct App {
 
     /// Started here, and not told by their source yet.
     fresh: HashSet<Key>,
-    /// They show already, and have no ID yet.
-    starting: HashSet<Key>,
+    /// They have a place already, and do not run yet.
+    starting: HashMap<Key, Beginning>,
+    /// They failed to start, and still have their place.
+    unstarted: HashMap<Key, Beginning>,
     /// They start once it is known in which size they show.
     launches: HashMap<Key, Launch>,
     /// How many started so far.
@@ -333,7 +335,8 @@ impl App {
             pointer: input::Pointer::default(),
             hold: input::Hold::default(),
             fresh: HashSet::new(),
-            starting: HashSet::new(),
+            starting: HashMap::new(),
+            unstarted: HashMap::new(),
             launches: HashMap::new(),
             started_count: 0,
             guessed: HashSet::new(),
@@ -603,7 +606,7 @@ impl App {
         let is_ours =
             |key: &Key| key.machine == station.machine.name && key.source == feed.source.name();
         // One that starts gets its place when that is done.
-        let starting = self.starting.iter().chain(&self.reviving).any(is_ours);
+        let starting = self.starting.keys().chain(&self.reviving).any(is_ours);
         if feed.source.kind() != Kind::Terminal || starting {
             return;
         }
@@ -682,6 +685,7 @@ impl App {
     fn drop_pane(&mut self, key: &Key) {
         self.views.remove(key);
         self.failed.remove(key);
+        self.unstarted.remove(key);
         self.typed.remove(key);
         self.saved.close_panes(|pane| pane == key);
         self.unsaved = true;
@@ -1228,10 +1232,27 @@ impl App {
         }
         self.views.trim(&kept);
         self.catch_up();
+        if !blank && wait.is_none() && self.starting.is_empty() {
+            self.prepare();
+        }
         if blank {
             wait = Some(wait.unwrap_or(Duration::MAX).min(LOOK));
         }
         wait
+    }
+
+    /// Lets every machine have ready what it shows next.
+    fn prepare(&self) {
+        // The line at the bottom is below what a whole window shows.
+        let Some(status) = self.layout.leaf_rect(draw::STATUS) else {
+            return;
+        };
+        for feed in self.stations.iter().flat_map(|station| &station.feeds) {
+            if feed.link == Link::Up {
+                let size = (status.width, status.y);
+                feed.source.prepare(size, Box::new(self.events()));
+            }
+        }
     }
 
     /// What the user may well look at next and that shows without a doubt, the
@@ -1299,7 +1320,7 @@ impl App {
                     self.failed.insert(key.clone(), error);
                 }
             }
-        } else if !self.reviving.contains(key) && !self.starting.contains(key) {
+        } else if !self.reviving.contains(key) && !self.starting.contains_key(key) {
             let cwd = self.panes().find(|pane| pane.key == *key);
             if let Some(cwd) = cwd.map(|pane| pane.cwd.clone()) {
                 self.revive(key, cwd);
@@ -1309,6 +1330,9 @@ impl App {
 
     /// Shows again what ended or failed. False when it runs.
     fn retry(&mut self, key: &Key) -> bool {
+        if self.begin_again(key) {
+            return true;
+        }
         let fate = self.views.get(key).map(|view| view.fate());
         let ended = matches!(fate, Some(Fate::Ended(_)));
         if ended {
@@ -1338,7 +1362,9 @@ impl App {
             None => Some(format!("{} is not in the config", key.machine)),
             Some(Link::Waiting) => Some(format!("connecting to {}", key.machine)),
             Some(Link::Down(error)) => Some(format!("{}: {error}", key.machine)),
-            Some(Link::Up) if self.starting.contains(key) => Some("starting".into()),
+            Some(Link::Up) if self.starting.contains_key(key) && self.views.get(key).is_none() => {
+                Some("starting".into())
+            }
             Some(Link::Up) => None,
         }
     }

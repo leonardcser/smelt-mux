@@ -9,7 +9,7 @@ use super::keys::Command;
 use super::space::Direction;
 use super::state::Saved;
 use super::*;
-use crate::source::{Events, Later, Size, State};
+use crate::source::{Events, Later, Plan, Size, State};
 
 const TERMINAL: usize = 0;
 const AGENT: usize = 1;
@@ -36,7 +36,26 @@ impl Source for Fake {
         Err("not in a test".into())
     }
 
-    fn start(&self, _: &str, _: Option<Size>, _: Events) -> Later<'_, Result<New, String>> {
+    fn plan(&self, events: Events) -> Option<Plan> {
+        let command = smelt_pty::Command {
+            program: "cat".into(),
+            ..smelt_pty::Command::default()
+        };
+        (self.0 == Kind::Agent).then(|| Plan {
+            id: "a9".into(),
+            key: "key".into(),
+            name: "new".into(),
+            terminal: Terminal::spawn(command, events),
+        })
+    }
+
+    fn start(
+        &self,
+        _: Option<String>,
+        _: &str,
+        _: Option<Size>,
+        _: Events,
+    ) -> Later<'_, Result<New, String>> {
         Box::pin(std::future::pending())
     }
 
@@ -173,7 +192,7 @@ fn new_one(id: &str) -> New {
 
 /// The one that shows and has no ID yet.
 fn starting(app: &App) -> Key {
-    app.starting.iter().next().unwrap().clone()
+    app.starting.keys().next().unwrap().clone()
 }
 
 #[tokio::test]
@@ -196,6 +215,32 @@ async fn what_starts_shows_at_once_and_gets_what_was_typed() {
     assert_eq!(show(&app), "a[a1+a2] b[b1]");
     assert_eq!(app.typed[&key(&app, TERMINAL, "a2")].len(), 2);
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
+}
+
+#[tokio::test]
+async fn an_agent_shows_before_it_starts_and_stays_when_that_fails() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1"]));
+    app.learn(0, AGENT, items(&["a2"]));
+    app.open(&key(&app, AGENT, "a2"));
+    app.command(&Command::Work(Job::NewAgent, Checkout::Selected));
+    let new = key(&app, AGENT, "a9");
+    assert_eq!(app.target(), Some(new.clone()));
+    assert!(app.views.get(&new).is_some());
+    assert_eq!(app.trouble(&new), None);
+
+    app.started(&new, Err("no room".into()));
+    assert_eq!(show(&app), "a[a1 a2 a9]");
+    let trouble = app.trouble(&new);
+    assert_eq!(trouble.as_deref(), Some("no room - enter tries again"));
+    app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
+    assert_eq!(app.trouble(&new), None);
+    assert!(app.starting.contains_key(&new));
+
+    app.started(&new, Ok((new_one("a9"), "/a2".into())));
+    app.learn(0, AGENT, items(&["a2", "a9"]));
+    assert_eq!(show(&app), "a[a1 a2 a9]");
+    assert!(app.starting.is_empty() && app.views.get(&new).is_some());
 }
 
 #[tokio::test]

@@ -17,6 +17,15 @@ const STARTING: &str = "starting-";
 /// Starts something in its size, if that is known.
 pub type Launch = Box<dyn FnOnce(Option<Size>) + Send>;
 
+/// What to start, and where.
+#[derive(Clone, Debug)]
+pub struct Beginning {
+    cwd: String,
+    checkout: Checkout,
+    /// Of its plan, if it has one.
+    key: Option<String>,
+}
+
 /// Where something that starts shows.
 #[derive(Clone, Debug)]
 pub enum Spot {
@@ -47,21 +56,48 @@ impl App {
         let Some(feed) = feeds.find(|feed| feed.source.kind() == kind) else {
             return;
         };
-        let source = Arc::clone(&feed.source);
-        let there = station.machine.clone();
+        let source = feed.source.name().to_owned();
+        let plan = feed.source.plan(Box::new(self.events()));
         self.started_count += 1;
         let key = Key {
             machine: machine.to_owned(),
-            source: source.name().to_owned(),
-            id: format!("{STARTING}{}", self.started_count),
+            source,
+            id: match &plan {
+                Some(plan) => plan.id.clone(),
+                None => format!("{STARTING}{}", self.started_count),
+            },
         };
-        self.starting.insert(key.clone());
-        self.place_new(&key, &cwd, spot);
+        let name = plan.as_ref().map(|plan| plan.name.clone());
+        self.place_new(&key, &cwd, name.unwrap_or_default(), spot);
+        let beginning = Beginning {
+            cwd,
+            checkout,
+            key: plan.as_ref().map(|plan| plan.key.clone()),
+        };
+        if let Some(plan) = plan {
+            self.views.insert(key.clone(), plan.terminal);
+        }
+        self.begin(&key, beginning);
         self.open(&key);
         self.refresh();
+    }
 
+    /// Starts what has a place, as soon as it is known in which size it shows.
+    fn begin(&mut self, key: &Key, beginning: Beginning) {
+        let Some(station) = self.station(&key.machine) else {
+            return;
+        };
+        let Some(feed) = self.feed(key) else { return };
+        let (source, there) = (Arc::clone(&feed.source), station.machine.clone());
         let (tell, events) = (self.tell.clone(), Box::new(self.events()));
+        self.starting.insert(key.clone(), beginning.clone());
         let named = key.clone();
+        let key = key.clone();
+        let Beginning {
+            cwd,
+            checkout,
+            key: planned,
+        } = beginning;
         let launch = move |size| {
             tokio::spawn(async move {
                 let start = async {
@@ -69,13 +105,23 @@ impl App {
                         Checkout::Selected => cwd,
                         Checkout::Main => places::main_checkout_of(&there, &cwd).await?,
                     };
-                    Ok((source.start(&cwd, size, events).await?, cwd))
+                    Ok((source.start(planned, &cwd, size, events).await?, cwd))
                 };
                 let result = start.await;
                 let _ = tell.send(Msg::Started(key, result));
             });
         };
         self.launches.insert(named, Box::new(launch));
+    }
+
+    /// Starts again what failed to. False when nothing did.
+    pub fn begin_again(&mut self, key: &Key) -> bool {
+        let Some(beginning) = self.unstarted.remove(key) else {
+            return false;
+        };
+        self.failed.remove(key);
+        self.begin(key, beginning);
+        true
     }
 
     /// Starts what has a place now, in its size if it is in view.
@@ -86,11 +132,11 @@ impl App {
         }
     }
 
-    fn place_new(&mut self, key: &Key, cwd: &str, spot: Spot) {
+    fn place_new(&mut self, key: &Key, cwd: &str, name: String, spot: Spot) {
         let pane = Pane {
             key: key.clone(),
             cwd: cwd.to_owned(),
-            name: String::new(),
+            name,
         };
         let (project, at_end) = match spot {
             Spot::Beside(beside, direction) => {
@@ -136,11 +182,17 @@ impl App {
 
     /// It has an ID and a directory now, or failed to start.
     pub fn started(&mut self, key: &Key, result: Result<(New, String), String>) {
-        self.starting.remove(key);
+        let beginning = self.starting.remove(key);
         let typed = self.typed.remove(key);
         let guessed = self.guessed.remove(key);
         let is_open = self.panes().any(|pane| pane.key == *key);
+        // What was typed into one that shows already is worth another try.
+        let planned = beginning.filter(|beginning| beginning.key.is_some());
         match result {
+            Err(error) if is_open && planned.is_some() => {
+                self.failed.insert(key.clone(), error);
+                self.unstarted.extend(planned.map(|it| (key.clone(), it)));
+            }
             Err(error) => {
                 self.message = Some(format!("{}: {error}", key.machine));
                 self.drop_pane(key);
@@ -215,8 +267,11 @@ impl App {
     /// Keeps what is typed into one that shows nothing yet, for when it does.
     /// False when it has nothing to wait for.
     pub fn type_ahead(&mut self, key: &Key, event: Event) -> bool {
-        let is_blank = self.views.get(key).is_some_and(|view| view.is_blank());
-        let waits = is_blank || self.starting.contains(key) || self.reviving.contains(key);
+        let waits = match self.views.get(key) {
+            Some(view) => view.is_blank(),
+            None => self.starting.contains_key(key),
+        };
+        let waits = waits || self.reviving.contains(key);
         if waits {
             self.typed.entry(key.clone()).or_default().push(event);
         }

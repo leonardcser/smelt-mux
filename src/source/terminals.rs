@@ -66,6 +66,7 @@ impl Source for Terminals {
 
     fn start(
         &self,
+        _key: Option<String>,
         cwd: &str,
         size: Option<Size>,
         events: Events,

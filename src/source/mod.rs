@@ -33,6 +33,17 @@ pub struct New {
     pub terminal: Option<Terminal>,
 }
 
+/// One that shows before it starts.
+pub struct Plan {
+    /// The ID it will have.
+    pub id: String,
+    /// What to start it by.
+    pub key: String,
+    pub name: String,
+    /// Shows it. What is typed there arrives once it runs.
+    pub terminal: Terminal,
+}
+
 pub trait Source: Send + Sync {
     /// Names it in what the app saves.
     fn name(&self) -> &'static str;
@@ -46,10 +57,21 @@ pub trait Source: Send + Sync {
     /// happens in it.
     fn show(&self, id: &str, events: Events) -> Result<Terminal, String>;
 
-    /// Starts one in a directory of the machine. It will show in `size`, if that
-    /// is known.
+    /// Lets a program wait that shows the next one in `size`, so that one shows
+    /// at once. Does nothing if one waits already.
+    fn prepare(&self, _size: Size, _events: Events) {}
+
+    /// One to start, if the source can show it before that.
+    fn plan(&self, _events: Events) -> Option<Plan> {
+        None
+    }
+
+    /// Starts one in a directory of the machine, by the key of its plan if it has
+    /// one. Trying again with a key never starts a second one. It will show in
+    /// `size`, if that is known.
     fn start(
         &self,
+        key: Option<String>,
         cwd: &str,
         size: Option<Size>,
         events: Events,
@@ -65,7 +87,7 @@ pub trait Source: Send + Sync {
 /// The sources of a machine.
 pub fn sources(machine: &Machine) -> Vec<Box<dyn Source>> {
     vec![
-        Box::new(Smelt(machine.clone())),
+        Box::new(Smelt::new(machine.clone())),
         Box::new(Terminals::new(machine.clone())),
     ]
 }
