@@ -142,7 +142,8 @@ fn item(status: &PublicStatus) -> Item {
         branch: report.workspace.branch.clone(),
         worktree: report.workspace.worktree.clone(),
         state: match (report.state, report.reason) {
-            (PublicState::Busy | PublicState::Waiting, _) => State::Working,
+            (PublicState::Busy, _) => State::Working,
+            (PublicState::Waiting, _) => State::Waiting,
             // Whether the user has seen it is not for the session to say: it
             // does not know the previews.
             (PublicState::NeedsAttention, Some(PublicReason::TurnComplete)) => State::Idle,
@@ -157,6 +158,7 @@ fn item(status: &PublicStatus) -> Item {
             _ => report.activity.last_finished_at_ms,
         },
         watched: report.focused,
+        background: report.running_procs > 0,
     }
 }
 
@@ -178,6 +180,7 @@ mod tests {
             created_at_ms: 0,
             finished_at_ms: None,
             watched: false,
+            background: false,
         };
         let start = Instant::now();
         let mut running = Running::default();

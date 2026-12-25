@@ -664,22 +664,32 @@ impl Painter<'_> {
 
 /// The rows of the list, and what names things.
 impl App {
-    fn item_status(&self, key: &Key) -> Option<Status> {
+    fn agent(&self, key: &Key) -> Option<(&Item, Status)> {
         let item = self.items.get(key)?;
-        (self.kind(key) == Some(Kind::Agent)).then(|| self.saved.status(key, item))
+        (self.kind(key) == Some(Kind::Agent)).then(|| (item, self.saved.status(key, item)))
     }
 
     /// How an agent is, or nothing for a terminal.
     fn glyph(&self, key: &Key) -> Option<(char, Color)> {
-        self.item_status(key).map(|status| glyph(status, false))
+        let (item, status) = self.agent(key)?;
+        Some(glyph(item, status, false))
     }
 
     fn window_glyph(&self, window: &Window) -> (char, Color) {
         let panes = window.panes.all().into_iter();
-        let agents = panes.filter_map(|pane| self.item_status(&pane.key));
-        let urgent = agents.min_by_key(|status| (!status.unread, !status.waiting, !status.working));
+        let agents = panes.filter_map(|pane| self.agent(&pane.key));
+        let urgent = agents.min_by_key(|(item, status)| {
+            let rank = match item.state {
+                State::NeedsYou => 0,
+                State::Working => 1,
+                State::Waiting => 2,
+                _ if item.background => 3,
+                _ => 4,
+            };
+            (!status.unread, rank)
+        });
         match urgent {
-            Some(status) => glyph(status, false),
+            Some((item, status)) => glyph(item, status, false),
             None if self.kind(&window.focus) == Some(Kind::Agent) => (ASLEEP, QUIET),
             None => (TERMINAL, QUIET),
         }
@@ -754,22 +764,27 @@ impl App {
             (_, true) => (fg(QUIET), fg(DIM)),
             _ => (fg(AGENT), fg(Color::DarkGrey)),
         };
-        let (icon, color) = glyph(status, selected);
+        let (icon, color) = glyph(item, status, selected);
         let col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
 
         let age = match item.state {
-            State::Working => String::new(),
+            State::Working | State::Waiting => String::new(),
             _ => age(item.finished_at_ms.unwrap_or(item.created_at_ms)),
         };
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
-        let style = match selected || status.stashed || item.worktree.is_empty() {
-            true => text,
-            false => fg(WORKTREE),
-        };
-        let label = shorten(&item.label(), end.saturating_sub(col));
-        slice.put_str(col, row, &label, style);
+        let mut col = col;
+        if !item.worktree.is_empty() {
+            let style = match selected || status.stashed {
+                true => text,
+                false => fg(WORKTREE),
+            };
+            let label = shorten(&item.label(), end.saturating_sub(col));
+            col = slice.put_str(col, row, &label, style) + 1;
+        }
+        let name = shorten(&item.name, end.saturating_sub(col));
+        slice.put_str(col, row, &name, text);
     }
 
     /// What the finder found, with the matched characters marked. A long text
@@ -830,22 +845,25 @@ impl App {
     }
 }
 
-/// How an agent is: `●` works, or has news in violet, `○` waits or idles, `✓`
-/// is done.
-fn glyph(status: Status, selected: bool) -> (char, Color) {
+/// How an agent is: `●` works, or has news in violet, `○` waits for something
+/// it started, or idles in grey, `◌` idles while processes of it still run, `?`
+/// needs its user, who has seen it, and `✓` is done.
+fn glyph(item: &Item, status: Status, selected: bool) -> (char, Color) {
+    let idles = matches!(item.state, State::Idle | State::Completed | State::Ended(_));
     let color = match status {
         Status { stashed: true, .. } if !selected => DIM,
         Status { unread: true, .. } => UNREAD,
-        Status { working: true, .. } | Status { waiting: true, .. } => WORKING,
+        _ if !idles || item.background => WORKING,
         _ if selected => Color::White,
         _ => Color::DarkGrey,
     };
-    let glyph = match status {
-        Status {
-            completed: true, ..
-        } => '✓',
-        Status { unread: true, .. } | Status { working: true, .. } => '●',
-        _ => '○',
+    let glyph = match item.state {
+        State::Completed => '✓',
+        _ if status.unread => '●',
+        State::Working => '●',
+        State::NeedsYou => '?',
+        State::Idle if item.background => '◌',
+        State::Waiting | State::Idle | State::Ended(_) => '○',
     };
     (glyph, color)
 }

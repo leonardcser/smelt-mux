@@ -84,6 +84,8 @@ pub struct Item {
     pub finished_at_ms: Option<u64>,
     /// Its user looks at it, wherever that is.
     pub watched: bool,
+    /// Processes that it started still run.
+    pub background: bool,
 }
 
 impl Item {
@@ -99,6 +101,8 @@ impl Item {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Working,
+    /// It waits for something it started, and then goes on by itself.
+    Waiting,
     /// It waits for the user.
     NeedsYou,
     Idle,
@@ -106,4 +110,11 @@ pub enum State {
     Completed,
     /// Its program ended, and how.
     Ended(String),
+}
+
+impl State {
+    /// It is not done, and does not need its user.
+    pub fn is_under_way(&self) -> bool {
+        matches!(self, Self::Working | Self::Waiting)
+    }
 }

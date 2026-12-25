@@ -130,5 +130,6 @@ fn item(record: Record) -> Item {
         created_at_ms: record.created_at_ms,
         finished_at_ms: None,
         watched: false,
+        background: false,
     }
 }

@@ -31,7 +31,8 @@ struct Marks {
     seen_ms: u64,
     unread: bool,
     stashed: bool,
-    /// Out of the way for as long as it works on what it did at this time.
+    /// Out of the way until it is done or needs its user. The time is that of
+    /// the state it is in.
     parked_ms: Option<u64>,
     /// Where the user put it, as if it were created at this time.
     place_ms: Option<u64>,
@@ -52,9 +53,6 @@ impl Marked {
 pub struct Status {
     /// It finished something or asks something its user has not seen.
     pub unread: bool,
-    pub working: bool,
-    pub waiting: bool,
-    pub completed: bool,
     pub stashed: bool,
     pub parked: bool,
     /// Orders the agents of a project.
@@ -97,16 +95,12 @@ impl Saved {
 
     pub fn status(&self, key: &Key, item: &Item) -> Status {
         let marks = self.marks.get(&name(key)).copied().unwrap_or_default();
-        let working = item.state == Doing::Working;
-        let waiting = item.state == Doing::NeedsYou;
+        let under_way = item.state.is_under_way();
         let news = news_ms(item).is_some_and(|at| at > marks.seen_ms.max(self.since_ms));
         Status {
-            unread: !working && (news || marks.unread),
-            working,
-            waiting,
-            completed: item.state == Doing::Completed,
+            unread: !under_way && (news || marks.unread),
             stashed: marks.stashed,
-            parked: working && marks.parked_ms == Some(item.since_ms),
+            parked: under_way && marks.parked_ms == Some(item.since_ms),
             place_ms: marks.place_ms.unwrap_or(item.created_at_ms),
         }
     }
@@ -133,11 +127,23 @@ impl Saved {
         self.mark(key, |marks| marks.stashed = !marks.stashed);
     }
 
-    /// Only one that works can be parked. It comes back when it is done.
+    /// Only one that is under way can be parked.
     pub fn toggle_park(&mut self, key: &Key, item: &Item) {
         let parked = self.status(key, item).parked;
-        let since = (item.state == Doing::Working && !parked).then_some(item.since_ms);
+        let since = (item.state.is_under_way() && !parked).then_some(item.since_ms);
         self.mark(key, |marks| marks.parked_ms = since);
+    }
+
+    /// Keeps a parked one parked as it goes from working to waiting and back.
+    /// Returns whether that changed anything.
+    pub fn stay_parked(&mut self, key: &Key, before: &Item, now: &Item) -> bool {
+        let stays = before.since_ms != now.since_ms
+            && now.state.is_under_way()
+            && self.status(key, before).parked;
+        if stays {
+            self.mark(key, |marks| marks.parked_ms = Some(now.since_ms));
+        }
+        stays
     }
 
     /// Puts the agents of a project in this order.
@@ -236,6 +242,7 @@ mod tests {
             created_at_ms: 0,
             finished_at_ms,
             watched: false,
+            background: false,
         };
         let old = item(Doing::Idle, 90, Some(90));
         assert!(!saved.status(&key, &old).unread);
@@ -243,7 +250,12 @@ mod tests {
         let working = item(Doing::Working, 200, Some(90));
         saved.toggle_park(&key, &working);
         assert!(saved.status(&key, &working).parked);
+        let waiting = item(Doing::Waiting, 250, Some(250));
+        assert!(saved.stay_parked(&key, &working, &waiting));
+        assert!(saved.status(&key, &waiting).parked);
+        assert!(!saved.status(&key, &waiting).unread);
         let done = item(Doing::Idle, 300, Some(300));
+        assert!(!saved.stay_parked(&key, &waiting, &done));
         assert!(!saved.status(&key, &done).parked);
         assert!(saved.status(&key, &done).unread);
         assert!(saved.see(&key, &done));
@@ -253,7 +265,6 @@ mod tests {
         assert!(saved.status(&key, &asks).unread);
         saved.see(&key, &asks);
         assert!(!saved.status(&key, &asks).unread);
-        assert!(saved.status(&key, &asks).waiting);
 
         saved.toggle_read(&key, &done);
         assert!(saved.status(&key, &done).unread);

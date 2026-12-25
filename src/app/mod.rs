@@ -475,6 +475,9 @@ impl App {
         }
         self.fresh.retain(|key| !told.contains_key(key));
         for (key, item) in &told {
+            if let Some(before) = self.items.get(key) {
+                self.unsaved |= self.saved.stay_parked(key, before, item);
+            }
             if item.watched {
                 self.unsaved |= self.saved.see(key, item);
             }

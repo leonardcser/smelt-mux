@@ -77,6 +77,18 @@ In the list:
 | `/`                         | Find. `C-y` there copies the directory    |
 | `tab`, `S-tab`              | The next view, the one before             |
 
+The mark of an agent says how it is:
+
+| Mark       | What it means                                                |
+| ---------- | ------------------------------------------------------------ |
+| orange `●` | It works                                                     |
+| orange `○` | It waits for something it started, and goes on by itself      |
+| orange `◌` | It is done, and processes it started still run               |
+| orange `?` | It needs you, and you have seen that                         |
+| violet `●` | It has something you have not seen                           |
+| grey `○`   | It is done                                                   |
+| `✓`        | Its whole task is done                                       |
+
 A count repeats a move, as in `5j`. `C-g` goes back from a preview to the list.
 The mouse works everywhere.
 

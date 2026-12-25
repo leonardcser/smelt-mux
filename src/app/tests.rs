@@ -75,6 +75,7 @@ fn items(ids: &[&str]) -> News {
         created_at_ms: 0,
         finished_at_ms: None,
         watched: false,
+        background: false,
     };
     News::Items(ids.iter().map(item).collect())
 }

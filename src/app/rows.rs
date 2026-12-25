@@ -185,6 +185,7 @@ mod tests {
                 created_at_ms: 0,
                 finished_at_ms: None,
                 watched: false,
+                background: false,
             };
             (key, item)
         };
@@ -200,9 +201,6 @@ mod tests {
                 &["mac", "dev"],
                 |key, _| Status {
                     unread: false,
-                    working: false,
-                    waiting: false,
-                    completed: false,
                     stashed: key.id == "stashed",
                     parked: false,
                     place_ms: 0,
