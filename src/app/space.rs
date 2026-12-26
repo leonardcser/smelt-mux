@@ -172,6 +172,33 @@ impl Space {
         }
     }
 
+    /// Puts the panes of `keys` in this order, each in the place of another. What
+    /// else is there stays where it is, and the same windows stay active.
+    pub fn arrange(&mut self, keys: &[Key]) {
+        let mut windows: Vec<usize> = Vec::new();
+        for at in keys.iter().filter_map(|key| self.position(key)) {
+            if !windows.contains(&at) {
+                windows.push(at);
+            }
+        }
+        for &at in &windows {
+            self.windows[at].panes.arrange(keys);
+        }
+        let mut places = windows.clone();
+        places.sort_unstable();
+        let known = self.windows.clone();
+        let (active, last) = (self.active, self.last);
+        for (from, to) in windows.into_iter().zip(places) {
+            self.windows[to] = known[from].clone();
+            if from == active {
+                self.active = to;
+            }
+            if from == last {
+                self.last = to;
+            }
+        }
+    }
+
     pub fn close(&mut self, index: usize) {
         if index >= self.windows.len() {
             return;
@@ -362,6 +389,19 @@ impl Node {
         })
     }
 
+    /// Puts the panes of `keys` in this order, each in the place of another.
+    fn arrange(&mut self, keys: &[Key]) {
+        let known = keys.iter().filter_map(|key| self.find(key).cloned());
+        let mut known = known.collect::<Vec<_>>().into_iter();
+        for pane in self.all_mut() {
+            if keys.contains(&pane.key)
+                && let Some(next) = known.next()
+            {
+                *pane = next;
+            }
+        }
+    }
+
     fn take_out(&mut self, key: &Key) {
         let Self::Split(_, children) = self else {
             return;
@@ -528,6 +568,19 @@ mod tests {
         space.remove(&key("a"));
         space.remove(&key("c"));
         assert_eq!(show(&space), "B*");
+    }
+
+    #[test]
+    fn panes_are_arranged_around_the_others() {
+        let mut space = Space::new("m", "p", "/");
+        for id in ["a", "b", "c", "d"] {
+            space.add(pane(id), true);
+        }
+        space.windows[2].split(Axis::Horizontal, pane("e"));
+        space.select(3);
+        assert_eq!(show(&space), "A B cE D*");
+        space.arrange(&["d", "e", "c", "a"].map(key));
+        assert_eq!(show(&space), "D* B Ec A");
     }
 
     #[test]

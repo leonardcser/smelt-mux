@@ -12,11 +12,13 @@ mod keys;
 mod question;
 mod rows;
 mod run;
+mod session;
 mod space;
 mod start;
 mod state;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod usage;
 mod views;
 
@@ -50,6 +52,7 @@ use rows::{Row, Section, Tab};
 use space::{Key, Pane, Space};
 use start::{Beginning, Launch, Spot};
 use state::{Marked, Saved};
+use typing::Upload;
 use usage::{Measure, Period, Span, Usage};
 use views::{Fate, Views};
 
@@ -96,6 +99,8 @@ pub enum Msg {
     Revived(Key, Result<String, String>),
     /// Whether it had to stop now.
     Stopped(Key, bool, Result<(), String>),
+    /// What to paste for the files that this upload took.
+    Uploaded(tokio::task::Id, Result<String, String>),
     Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
     Places(usize, Vec<String>),
     /// Something that the user should know.
@@ -249,12 +254,18 @@ pub struct App {
     started_count: usize,
     /// In the project that seemed right, until their source tells which it is.
     guessed: HashSet<Key>,
-    /// What was typed into those that show nothing yet.
+    /// What was typed into those that are not ready for it.
     typed: HashMap<Key, Vec<Event>>,
+    uploads: Vec<Upload>,
     /// A directory to show once its machine answers.
     awaited: Option<(usize, String)>,
     reviving: HashSet<Key>,
-    stopping: HashSet<Key>,
+    /// The windows they were in.
+    stopping: HashMap<Key, Option<usize>>,
+    /// Agents that did not stop, and why.
+    refused: HashMap<Key, String>,
+    /// The terminals that show agents, by agent.
+    homes: BTreeMap<Key, Key>,
     /// Agents that ended here, which their source has yet to tell.
     leaving: HashMap<Key, Instant>,
     /// Why some cannot show.
@@ -351,9 +362,12 @@ impl App {
             started_count: 0,
             guessed: HashSet::new(),
             typed: HashMap::new(),
+            uploads: Vec::new(),
             awaited: None,
             reviving: HashSet::new(),
-            stopping: HashSet::new(),
+            stopping: HashMap::new(),
+            refused: HashMap::new(),
+            homes: BTreeMap::new(),
             leaving: HashMap::new(),
             failed: HashMap::new(),
             done: Vec::new(),
@@ -381,11 +395,14 @@ impl App {
         Some(self.feed(key)?.source.kind())
     }
 
+    fn is_agent(&self, key: &Key) -> bool {
+        self.kind(key) == Some(Kind::Agent)
+    }
+
     /// The agents that run, without those the user stops.
     fn agents(&self) -> impl Iterator<Item = (&Key, &Item)> {
         let agents = self.items.iter();
-        agents
-            .filter(|(key, _)| self.kind(key) == Some(Kind::Agent) && !self.stopping.contains(key))
+        agents.filter(|(key, _)| self.is_agent(key) && !self.stopping.contains_key(key))
     }
 
     /// The machines that run other builds than this one, which may not understand
@@ -458,7 +475,7 @@ impl App {
     /// What a row previews.
     fn row_key(&self, row: &Row) -> Option<Key> {
         let window = match row {
-            Row::Agent(key) => return Some(key.clone()),
+            Row::Agent(key) => return Some(self.home(key).clone()),
             Row::Window(space, window) => &self.saved.spaces[*space].windows[*window],
             Row::Space(space) => self.saved.spaces[*space].window()?,
             _ => return None,
@@ -474,7 +491,7 @@ impl App {
 
     /// Where an agent or a terminal works.
     fn cwd(&self, key: &Key) -> Option<&str> {
-        if let Some(item) = self.items.get(key) {
+        if let Some(item) = self.items.get(self.subject(key)) {
             return Some(&item.cwd);
         }
         Some(&self.panes().find(|pane| pane.key == *key)?.cwd)
@@ -548,6 +565,8 @@ impl App {
         let source = station.feeds[feed].source.name();
         let was = std::mem::replace(&mut station.feeds[feed].link, Link::Up);
         let is_ours = |key: &Key| key.machine == name && key.source == source;
+        // What a preview left may be gone from what is told.
+        self.follow();
 
         let told: BTreeMap<Key, Item> = items
             .into_iter()
@@ -569,6 +588,7 @@ impl App {
             self.items.remove(&key);
             self.stopping.remove(&key);
             self.leaving.remove(&key);
+            self.refused.remove(&key);
             // One that went while nobody watched can come back.
             if was == Link::Up {
                 self.drop_pane(&key);
@@ -583,14 +603,6 @@ impl App {
                 self.unsaved |= self.saved.see(key, item);
             }
         }
-        for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
-            if let Some(item) = told.get(&pane.key)
-                && pane.name != item.label()
-            {
-                pane.name = item.label();
-                self.unsaved = true;
-            }
-        }
         let panes: HashSet<_> = self.panes().map(|pane| pane.key.clone()).collect();
         self.saved.keep(&name, source, |id| {
             let is = |key: &Key| is_ours(key) && key.id == id;
@@ -602,7 +614,34 @@ impl App {
             self.correct_guess(key);
         }
         self.adopt(machine, feed);
+        self.link();
+        self.name_panes();
         self.refresh();
+    }
+
+    /// Remembers what the panes are called.
+    fn name_panes(&mut self) {
+        let named = self.panes().filter_map(|pane| {
+            let name = self.items.get(self.subject(&pane.key))?.label();
+            (name != pane.name).then(|| (pane.key.clone(), name))
+        });
+        for (key, name) in named.collect::<Vec<_>>() {
+            if let Some(pane) = self.pane_mut(&key) {
+                pane.name = name;
+                self.unsaved = true;
+            }
+        }
+    }
+
+    /// The window that shows something, among those of its project.
+    fn window_of(&self, key: &Key) -> Option<usize> {
+        let mut spaces = self.saved.spaces.iter();
+        spaces.find_map(|space| space.position(key))
+    }
+
+    fn pane_mut(&mut self, key: &Key) -> Option<&mut Pane> {
+        let mut panes = self.saved.spaces.iter_mut().flat_map(Space::panes_mut);
+        panes.find(|pane| pane.key == *key)
     }
 
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
@@ -624,7 +663,7 @@ impl App {
         let new = self
             .items
             .keys()
-            .filter(|key| is_ours(key) && !shown.contains(key) && !self.stopping.contains(key));
+            .filter(|key| is_ours(key) && !shown.contains(key) && !self.stopping.contains_key(key));
         for key in new.cloned().collect::<Vec<_>>() {
             self.add_window(&key);
         }
@@ -665,6 +704,9 @@ impl App {
         if let Some(typed) = self.typed.remove(old) {
             self.typed.insert(new.clone(), typed);
         }
+        for upload in self.uploads.iter_mut().filter(|it| it.key == *old) {
+            upload.key = new.clone();
+        }
         if self.guessed.remove(old) {
             self.guessed.insert(new.clone());
         }
@@ -701,6 +743,7 @@ impl App {
         self.unstarted.remove(key);
         self.guessed.remove(key);
         self.typed.remove(key);
+        self.cancel_upload(key);
         self.saved.close_panes(|pane| pane == key);
         self.unsaved = true;
         if self.saved.spaces.is_empty() && self.screen == Screen::Front {
@@ -717,7 +760,7 @@ impl App {
         for key in &done {
             match self.kind(key) {
                 Some(Kind::Terminal) => {
-                    self.stopping.insert(key.clone());
+                    self.stopping.insert(key.clone(), None);
                 }
                 _ => {
                     self.leaving.insert(key.clone(), Instant::now());
@@ -735,7 +778,7 @@ impl App {
         match (self.kind(key), exit) {
             (_, Exit::Failed(_)) => false,
             (Some(Kind::Terminal), _) => !self.stays(key),
-            (_, exit) => *exit == Exit::Code(0) || self.stopping.contains(key),
+            (_, exit) => *exit == Exit::Code(0) || self.stopping.contains_key(key),
         }
     }
 
@@ -749,11 +792,22 @@ impl App {
         match self.tab {
             Tab::Agents => {
                 let status = |key: &Key, item: &Item| self.saved.status(key, item);
-                rows::agents(self.agents(), &machines, status, is_open)
+                let rank = |key: &Key, item: &Item| self.rank(key, item);
+                rows::agents(self.agents(), &machines, status, rank, is_open)
             }
             Tab::Projects => rows::spaces(&self.saved.spaces, &machines),
             Tab::Usage => Vec::new(),
         }
+    }
+
+    /// Orders the agents of a project like the panes that show them. Those without
+    /// one come last, the oldest first.
+    fn rank(&self, key: &Key, item: &Item) -> (bool, usize, u64) {
+        let mut spaces = self.saved.spaces.iter();
+        let space = spaces.find(|space| space.is(&key.machine, &item.project));
+        let home = self.home(key);
+        let at = space.and_then(|space| space.panes().position(|pane| pane.key == *home));
+        (at.is_none(), at.unwrap_or(0), item.created_at_ms)
     }
 
     /// The rows that the cursor can go to, also in the closed sections.
@@ -866,17 +920,23 @@ impl App {
 
     /// Puts an agent or a terminal in front, in a new window if it has none.
     pub fn open(&mut self, key: &Key) {
-        let mut spaces = self.saved.spaces.iter();
-        let shown = spaces.position(|space| space.position(key).is_some());
-        let Some(at) = shown.or_else(|| self.add_window(key)) else {
-            return;
-        };
-        let space = &mut self.saved.spaces[at];
-        if let Some(window) = space.position(key) {
-            space.select(window);
-            space.windows[window].focus = key.clone();
+        let key = self.home(key).clone();
+        if let Some(at) = self.turn_to(&key).or_else(|| self.add_window(&key)) {
+            self.turn_to(&key);
+            self.go(at);
         }
-        self.go(at);
+    }
+
+    /// Focuses a pane in its project, and returns where that is.
+    fn turn_to(&mut self, key: &Key) -> Option<usize> {
+        let mut spaces = self.saved.spaces.iter();
+        let at = spaces.position(|space| space.position(key).is_some())?;
+        let space = &mut self.saved.spaces[at];
+        let window = space.position(key)?;
+        space.select(window);
+        space.windows[window].focus = key.clone();
+        self.unsaved = true;
+        Some(at)
     }
 
     /// Opens a directory, or `machine:dir`, as the machine `from` calls it.
@@ -952,7 +1012,8 @@ impl App {
                 self.start(Kind::Agent, &machine, there, Spot::Own);
             }
             Job::Terminal => {
-                let is_terminal = |key: &Key| self.kind(key) == Some(Kind::Terminal);
+                // One that shows an agent is not free.
+                let is_terminal = |key: &Key| !self.is_agent(self.subject(key));
                 match self.pane_in(&machine, path.as_ref(), is_terminal) {
                     Some(key) => self.open(&key),
                     None => {
@@ -984,20 +1045,63 @@ impl App {
         panes.find(is_there).cloned()
     }
 
-    /// Without `now` it may refuse.
+    /// Ends agents and terminals, and closes their panes. Without `now` an agent
+    /// may refuse, which brings it back.
+    fn end(&mut self, keys: &[Key], now: bool) {
+        for key in keys {
+            let agent = self.subject(key).clone();
+            let home = self.home(&agent).clone();
+            if self.items.contains_key(&agent) || self.fresh.contains(&agent) {
+                self.stop(&agent, now);
+            }
+            self.drop_pane(&home);
+        }
+        self.refresh();
+    }
+
+    /// Stops an agent or a terminal. The terminal that shows an agent ends too.
     fn stop(&mut self, key: &Key, now: bool) {
         let Some(feed) = self.feed(key) else { return };
-        let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
-        self.stopping.insert(key.clone());
+        let source = Arc::clone(&feed.source);
+        let home = self.home(key).clone();
+        let around = self.feed(&home).filter(|_| home != *key);
+        let around = around.map(|feed| Arc::clone(&feed.source));
+        let (tell, key) = (self.tell.clone(), key.clone());
+        let window = self.window_of(&home);
+        self.stopping.insert(home.clone(), window);
+        self.stopping.insert(key.clone(), window);
+        self.refused.remove(&key);
         if let Some(item) = self.items.get(&key) {
             let stopped = Change::Stopped(key.clone(), item.cwd.clone());
             self.done.push(stopped);
             self.undone.clear();
         }
         tokio::spawn(async move {
-            let result = source.stop(&key.id, now).await;
+            let mut result = source.stop(&key.id, now).await;
+            if let Some(around) = around.filter(|_| now || result.is_ok()) {
+                result = around.stop(&home.id, true).await;
+            }
             let _ = tell.send(Msg::Stopped(key, now, result));
         });
+    }
+
+    /// Something still runs that was to stop. It gets back the window it had.
+    fn take_back(&mut self, key: &Key) {
+        let home = self.home(key).clone();
+        let window = self.stopping.remove(key).flatten();
+        self.stopping.remove(&home);
+        // Its machine may be away, which is no reason to look at it.
+        let is_up = |feed: &Feed| feed.link == Link::Up;
+        let Some(window) = window.filter(|_| self.feed(key).is_some_and(is_up)) else {
+            return;
+        };
+        if self.window_of(&home).is_none()
+            && let Some(at) = self.add_window(&home)
+        {
+            let space = &mut self.saved.spaces[at];
+            let last = space.windows.len() - 1;
+            space.shift(last, window.min(last));
+        }
     }
 
     fn revive(&mut self, key: &Key, cwd: String) {
@@ -1008,17 +1112,6 @@ impl App {
             let result = source.revive(&key.id, &cwd).await;
             let _ = tell.send(Msg::Revived(key, result));
         });
-    }
-
-    /// Closes panes. An agent runs on without one, and a terminal ends.
-    fn close(&mut self, keys: Vec<Key>) {
-        for key in keys {
-            if self.kind(&key) == Some(Kind::Terminal) && self.items.contains_key(&key) {
-                self.stop(&key, true);
-            }
-            self.drop_pane(&key);
-        }
-        self.refresh();
     }
 
     /// Runs a command of the config in the directory of what is selected.
@@ -1208,6 +1301,7 @@ impl App {
     /// Runs the programs for what is in view. Returns when to look again, if
     /// nothing happens before.
     pub fn settle(&mut self) -> Option<Duration> {
+        self.follow();
         self.drop_ended();
         let (visible, focus) = self.in_view();
         let mut wait = None;
@@ -1222,9 +1316,10 @@ impl App {
         }
         let focus = focus.filter(|_| self.focused);
         self.views.focus(focus.as_ref());
-        if let Some(key) = &focus
+        let seen = focus.as_ref().map(|key| self.subject(key));
+        if let Some(key) = seen
             && let Some(item) = self.items.get(key)
-            && self.saved.see(key, item)
+            && self.saved.see(&key.clone(), item)
         {
             self.unsaved = true;
             self.refresh();
@@ -1301,7 +1396,7 @@ impl App {
             Screen::Front => {
                 let calls = self.agents();
                 let calls = calls.filter(|(key, item)| self.saved.status(key, item).calls());
-                let calls = calls.map(|(key, _)| key.clone());
+                let calls = calls.map(|(key, _)| self.home(key).clone());
                 let windows = self.space().into_iter().flat_map(|space| {
                     let count = space.windows.len();
                     let others = (1..count).map(move |step| (space.active + step) % count);
@@ -1313,7 +1408,7 @@ impl App {
         let shows = |key: &Key| {
             let runs = self.items.get(key).is_some_and(|item| !item.has_ended());
             let feed = self.feed(key).filter(|feed| feed.link == Link::Up);
-            let ends = self.stopping.contains(key) || self.leaving.contains_key(key);
+            let ends = self.stopping.contains_key(key) || self.leaving.contains_key(key);
             runs && feed.is_some() && !self.failed.contains_key(key) && !ends
         };
         keys.into_iter().filter(shows).collect()
@@ -1327,7 +1422,7 @@ impl App {
             Screen::Front => self.focused_leaf().map(|(_, rect)| rect),
         };
         if let Some(rect) = leaf
-            && self.kind(key) == Some(Kind::Agent)
+            && self.is_agent(key)
         {
             self.views.resize(key, (rect.width, rect.height));
         }

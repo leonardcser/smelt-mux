@@ -4,8 +4,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::Event;
-
 use super::keys::Checkout;
 use super::space::{Direction, Key, Pane, Space};
 use super::{App, Msg};
@@ -213,14 +211,12 @@ impl App {
                     if let Some(terminal) = terminal {
                         self.views.insert(new.clone(), terminal);
                     }
-                    for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
-                        if pane.key == new {
-                            pane.cwd.clone_from(&cwd);
-                        }
+                    if let Some(pane) = self.pane_mut(&new) {
+                        pane.cwd = cwd;
                     }
                     self.correct_guess(&new);
-                } else if self.kind(&new) == Some(Kind::Terminal) {
-                    // Its pane was closed, which ends a terminal.
+                } else {
+                    // Its pane was closed, which ends it.
                     self.stop(&new, true);
                 }
             }
@@ -263,38 +259,6 @@ impl App {
             }
             self.saved.spaces.push(space);
         }
-    }
-
-    /// Keeps what is typed into one that shows nothing yet, for when it does.
-    /// False when it has nothing to wait for.
-    pub fn type_ahead(&mut self, key: &Key, event: Event) -> bool {
-        let waits = match self.views.get(key) {
-            Some(view) => view.is_blank(),
-            None => self.starting.contains_key(key),
-        };
-        let waits = waits || self.reviving.contains(key);
-        if waits {
-            self.typed.entry(key.clone()).or_default().push(event);
-        }
-        waits
-    }
-
-    /// Types what waited for a program to show something.
-    pub fn catch_up(&mut self) {
-        let views = &self.views;
-        self.typed.retain(|key, events| {
-            let Some(view) = views.get(key).filter(|view| !view.is_blank()) else {
-                return true;
-            };
-            for event in events.drain(..) {
-                match event {
-                    Event::Key(key) => view.terminal().key(key),
-                    Event::Paste(text) => view.terminal().paste(&text),
-                    _ => {}
-                }
-            }
-            false
-        });
     }
 }
 

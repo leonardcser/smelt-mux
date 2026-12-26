@@ -1,15 +1,16 @@
 //! Which program runs in front in a terminal, as tmux tells it.
 
-/// Its name. `holder` is the process that runs the program of the terminal, which
-/// is its only child.
-pub fn program(holder: u32) -> Option<String> {
+/// Its process and its name. `holder` is the process that runs the program of
+/// the terminal, which is its only child.
+pub fn program(holder: u32) -> Option<(u32, String)> {
     let child = *system::children(holder).first()?;
+    let named = |process| Some((process, system::name(process)?));
     // The first one of a pipe may have ended before the others.
     let front = system::front(child).and_then(|group| {
         let others = || system::members(group, child).into_iter().rev();
-        system::name(group).or_else(|| others().find_map(system::name))
+        named(group).or_else(|| others().find_map(named))
     });
-    front.or_else(|| system::name(child))
+    front.or_else(|| named(child))
 }
 
 #[cfg(target_os = "macos")]

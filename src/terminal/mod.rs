@@ -55,6 +55,9 @@ pub struct Record {
     /// The program in front, which whoever lists the terminals finds out.
     #[serde(default)]
     pub program: String,
+    /// Its process, which they find out too.
+    #[serde(default)]
+    pub process: Option<u32>,
     pub created_at_ms: u64,
     /// How its program ended. A shell takes its terminal with it.
     #[serde(default)]
@@ -311,7 +314,9 @@ pub fn list() -> Result<Vec<Record>> {
             continue;
         };
         if let Some(mut record) = Files::within(&directory, id).read()? {
-            record.program = foreground::program(record.pid).unwrap_or_default();
+            if let Some((process, name)) = foreground::program(record.pid) {
+                (record.process, record.program) = (Some(process), name);
+            }
             records.push(record);
         }
     }

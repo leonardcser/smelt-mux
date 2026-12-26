@@ -34,8 +34,6 @@ struct Marks {
     /// Out of the way until it is done or needs its user. The time is that of
     /// the state it is in.
     parked_ms: Option<u64>,
-    /// Where the user put it, as if it were created at this time.
-    place_ms: Option<u64>,
 }
 
 /// The marks of some agents at one time.
@@ -55,8 +53,6 @@ pub struct Status {
     pub unread: bool,
     pub stashed: bool,
     pub parked: bool,
-    /// Orders the agents of a project.
-    pub place_ms: u64,
 }
 
 impl Status {
@@ -112,7 +108,6 @@ impl Saved {
             unread: !under_way && (news || marks.unread),
             stashed: marks.stashed,
             parked: under_way && marks.parked_ms == Some(item.since_ms),
-            place_ms: marks.place_ms.unwrap_or(item.created_at_ms),
         }
     }
 
@@ -155,23 +150,6 @@ impl Saved {
             self.mark(key, |marks| marks.parked_ms = Some(now.since_ms));
         }
         stays
-    }
-
-    /// Puts the agents of a project in this order.
-    pub fn arrange(&mut self, keys: &[Key], items: &BTreeMap<Key, Item>) {
-        let places = keys.iter().filter_map(|key| {
-            let item = items.get(key)?;
-            Some(self.status(key, item).place_ms)
-        });
-        let mut places: Vec<_> = places.collect();
-        places.sort_unstable();
-        let mut last = None;
-        for (key, place) in keys.iter().zip(places) {
-            // No two are at the same place.
-            let place = last.map_or(place, |last: u64| place.max(last + 1));
-            last = Some(place);
-            self.mark(key, |marks| marks.place_ms = Some(place));
-        }
     }
 
     pub fn marked(&self, keys: &[Key]) -> Marked {
@@ -255,6 +233,8 @@ mod tests {
             watched: false,
             background: false,
             stays: false,
+            process: None,
+            unused: false,
         };
         let old = item(Doing::Idle, 90, Some(90));
         assert!(!saved.status(&key, &old).unread);

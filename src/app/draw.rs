@@ -22,7 +22,7 @@ use super::space::{Key, Space, Window};
 use super::state::{Status, now_ms};
 use super::{App, Ask, Hit, Link, Screen, Station};
 use crate::places;
-use crate::source::{Item, Kind, State};
+use crate::source::{Item, State};
 
 pub const LIST: PaintId = PaintId(1);
 pub const PREVIEW: PaintId = PaintId(2);
@@ -549,7 +549,8 @@ impl Painter<'_> {
                 self.pill(slice, (col, 0), tab.label(), is_shown, Hit::Tab(tab))
             }),
         };
-        if let Some(message) = &app.message {
+        let upload = app.target().and_then(|key| Some(&app.upload(&key)?.about));
+        if let Some(message) = app.message.as_ref().or(upload) {
             let text = shorten(message, slice.width().saturating_sub(col + 2));
             slice.put_str(col + 1, 0, &text, bar.fg(AGENT));
             return;
@@ -664,7 +665,7 @@ impl Painter<'_> {
         } else {
             let agents = app.items.iter();
             let calls = agents
-                .filter(|(key, _)| app.kind(key) == Some(Kind::Agent))
+                .filter(|(key, _)| app.is_agent(key))
                 .filter(|(key, item)| app.saved.status(key, item).calls())
                 .count();
             if calls > 0 {
@@ -749,11 +750,13 @@ impl Painter<'_> {
 /// The rows of the list, and what names things.
 impl App {
     fn agent(&self, key: &Key) -> Option<(&Item, Status)> {
+        let key = self.subject(key);
         let item = self.items.get(key)?;
-        (self.kind(key) == Some(Kind::Agent)).then(|| (item, self.saved.status(key, item)))
+        self.is_agent(key)
+            .then(|| (item, self.saved.status(key, item)))
     }
 
-    /// How an agent is, or nothing for a terminal.
+    /// How an agent is, or nothing for a terminal without one.
     fn glyph(&self, key: &Key) -> Option<(char, Color)> {
         let (item, status) = self.agent(key)?;
         Some(glyph(item, status, false))
@@ -774,7 +777,7 @@ impl App {
         });
         match urgent {
             Some((item, status)) => glyph(item, status, false),
-            None if self.kind(&window.focus) == Some(Kind::Agent) => (ASLEEP, QUIET),
+            None if self.is_agent(&window.focus) => (ASLEEP, QUIET),
             None => (TERMINAL, QUIET),
         }
     }
@@ -784,7 +787,7 @@ impl App {
         if let Some(name) = &window.name {
             return name.clone();
         }
-        if let Some(item) = self.items.get(&window.focus) {
+        if let Some(item) = self.items.get(self.subject(&window.focus)) {
             return item.label();
         }
         let mut panes = window.panes.all().into_iter();

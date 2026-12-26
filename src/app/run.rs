@@ -9,7 +9,7 @@ use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, KeyboardEnhancementFlags};
 use crossterm::execute;
 use smelt_style::palette;
-use smelt_term::{Surface, TerminalSession, colors};
+use smelt_term::{Surface, TerminalSession, colors, kitty};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep, timeout};
 
@@ -42,6 +42,8 @@ pub async fn run(place: Option<String>) -> Result<()> {
     }
     let known = colors::query();
     palette::set_terminal(known.colors.palette());
+    kitty::set_detected(known.graphics);
+    kitty::measure_cells();
     for key in typed_early(&known.input) {
         let _ = tell.send(Msg::Input(Event::Key(key)));
     }
@@ -166,6 +168,7 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
         Msg::Started(key, result) => app.started(&key, result),
         Msg::Revived(key, result) => app.revived(&key, result),
         Msg::Stopped(key, now, result) => app.stopped(&key, now, result),
+        Msg::Uploaded(id, result) => app.uploaded(id, result),
         Msg::Usage(machine, query, answer) => {
             let name = &app.stations[machine].machine.name;
             app.usage.update(name, &query, answer);

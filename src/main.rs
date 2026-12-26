@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod drops;
 #[cfg_attr(not(target_os = "linux"), path = "gpu_unsupported.rs")]
 mod gpu;
 mod history;
@@ -52,6 +53,12 @@ enum Command {
         depth: usize,
         #[arg(long, requires = "root")]
         hidden: bool,
+    },
+    /// Keep files from standard input for a while and print their paths
+    #[command(hide = true)]
+    Receive {
+        /// Each as its size and name, `12:notes.md`
+        files: Vec<String>,
     },
     /// Print the main checkout of the repository that a directory is in
     #[command(hide = true)]
@@ -119,6 +126,7 @@ async fn run(cli: Cli) -> Result<()> {
             depth,
             hidden,
         })?,
+        Some(Command::Receive { files }) => drops::receive(&files)?,
         Some(Command::MainCheckout { path }) => {
             println!("{}", places::main_checkout(&path)?.display());
         }

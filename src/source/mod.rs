@@ -133,6 +133,11 @@ pub struct Item {
     pub background: bool,
     /// It stays once its program ends, with its last screen.
     pub stays: bool,
+    /// The program that shows an agent on its machine, or the one in front in a
+    /// terminal. If they are the same, so are the two.
+    pub process: Option<u32>,
+    /// An agent that nobody asked anything yet.
+    pub unused: bool,
 }
 
 impl Item {

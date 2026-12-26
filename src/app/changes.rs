@@ -100,31 +100,62 @@ impl App {
             true => (last + 1, first),
             false => (first.wrapping_sub(1), last),
         };
+        let rows = [cursor, other].map(|at| self.rows.get(at).cloned());
         match (self.rows.get(from).cloned(), self.rows.get(to).cloned()) {
             (Some(Row::Agent(_)), Some(Row::Agent(_))) => {
-                let is_agent = |row: &&Row| matches!(row, Row::Agent(_));
-                let start = from.min(to);
-                let above = self.rows[..start].iter().rev();
-                let start = start - above.take_while(is_agent).count();
-                let group = self.rows[start..].iter().map_while(|row| match row {
-                    Row::Agent(key) => Some(key.clone()),
-                    _ => None,
+                self.move_agent(from, to);
+                self.refresh();
+                // They stay selected, to move them on.
+                let [cursor, other] = rows.map(|row| {
+                    let mut rows = self.rows.iter();
+                    rows.position(|it| Some(it) == row.as_ref())
                 });
-                let mut group: Vec<_> = group.collect();
-                let moved = group.remove(from - start);
-                group.insert(to - start, moved);
-                self.saved.arrange(&group, &self.items);
+                self.cursor = cursor.unwrap_or(self.cursor);
+                self.anchor = anchor.and(other);
             }
             (Some(Row::Window(space, from)), Some(Row::Window(same, to))) if space == same => {
                 self.saved.spaces[space].shift(from, to);
+                self.unsaved = true;
+                self.refresh();
+                let step = if down { 1 } else { -1 };
+                self.cursor = cursor.saturating_add_signed(step);
+                self.anchor = anchor.map(|anchor| anchor.saturating_add_signed(step));
             }
-            _ => return,
+            _ => {}
         }
-        self.unsaved = true;
-        self.refresh();
-        // They stay selected, to move them on.
-        let step = if down { 1 } else { -1 };
-        self.cursor = cursor.saturating_add_signed(step);
-        self.anchor = anchor.map(|anchor| anchor.saturating_add_signed(step));
+    }
+
+    /// Moves the agent of the row `from` to the row `to`, and its window with it.
+    /// Those that have none come last, so the ones above get one.
+    fn move_agent(&mut self, from: usize, to: usize) {
+        let is_agent = |row: &&Row| matches!(row, Row::Agent(_));
+        let start = from.min(to);
+        let above = self.rows[..start].iter().rev();
+        let start = start - above.take_while(is_agent).count();
+        let group = self.rows[start..].iter().map_while(|row| match row {
+            Row::Agent(key) => Some(key.clone()),
+            _ => None,
+        });
+        let mut group: Vec<_> = group.collect();
+        let moved = group.remove(from - start);
+        group.insert(to - start, moved);
+
+        let is_open = |key: &Key| self.window_of(self.home(key)).is_some();
+        let last_open = group.iter().rposition(is_open).unwrap_or(0);
+        group.truncate(last_open.max(from.min(to) - start) + 1);
+        for key in &group {
+            if self.window_of(self.home(key)).is_none() {
+                self.add_window(key);
+            }
+        }
+        let homes: Vec<_> = group.iter().map(|key| self.home(key).clone()).collect();
+        let project = self.items.get(&group[0]).map(|item| &item.project);
+        let mut spaces = self.saved.spaces.iter_mut();
+        let space = spaces
+            .find(|space| project.is_some_and(|project| space.is(&group[0].machine, project)));
+        if let Some(space) = space {
+            space.arrange(&homes);
+            self.unsaved = true;
+        }
     }
 }

@@ -205,7 +205,7 @@ impl Smelt {
 
 fn item(status: &PublicStatus) -> Item {
     let report = &status.report;
-    let session = &report.session;
+    let (session, activity) = (&report.session, &report.activity);
     Item {
         id: session.id.clone(),
         name: session.slug.clone().unwrap_or_else(|| NEW.into()),
@@ -227,11 +227,13 @@ fn item(status: &PublicStatus) -> Item {
         created_at_ms: session.created_at_ms,
         finished_at_ms: match report.reason {
             Some(PublicReason::Interrupted) => None,
-            _ => report.activity.last_finished_at_ms,
+            _ => activity.last_finished_at_ms,
         },
         watched: report.focused,
         background: report.running_procs > 0,
         stays: false,
+        process: report.window,
+        unused: activity.history_count == 0 && activity.queued == 0 && activity.turn.is_none(),
     }
 }
 
@@ -255,6 +257,8 @@ mod tests {
             watched: false,
             background: false,
             stays: false,
+            process: None,
+            unused: false,
         };
         let start = Instant::now();
         let mut running = Running::default();

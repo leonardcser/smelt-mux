@@ -323,5 +323,7 @@ fn item(record: Record) -> Item {
         watched: false,
         background: false,
         stays: !record.command.is_empty(),
+        process: record.process,
+        unused: false,
     }
 }

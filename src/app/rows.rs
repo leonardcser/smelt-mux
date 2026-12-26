@@ -84,18 +84,18 @@ impl Row {
     }
 }
 
-/// The agents by project, in the order of `machines`, and after them the ones
-/// that are out of the way.
-pub fn agents<'a>(
+/// The agents by project, in the order of `machines` and by their `rank` in it,
+/// and after them the ones that are out of the way.
+pub fn agents<'a, R: Ord>(
     agents: impl Iterator<Item = (&'a Key, &'a Item)>,
     machines: &[&str],
     status: impl Fn(&Key, &Item) -> Status,
+    rank: impl Fn(&Key, &Item) -> R,
     is_open: impl Fn(Section) -> bool,
 ) -> Vec<Row> {
     let mut sections: [BTreeMap<_, Vec<_>>; 3] = Default::default();
     for (key, item) in agents {
-        let status = status(key, item);
-        let section = match Section::of(status) {
+        let section = match Section::of(status(key, item)) {
             None => 0,
             Some(Section::Parked) => 1,
             Some(Section::Stashed) => 2,
@@ -103,7 +103,7 @@ pub fn agents<'a>(
         let machine = machines.iter().position(|name| *name == key.machine);
         let project = (machine, item.project.as_str());
         let agents = sections[section].entry(project).or_default();
-        agents.push((status.place_ms, key, item));
+        agents.push((rank(key, item), key, item));
     }
     let [front, parked, stashed] = sections;
     let mut rows = groups(front);
@@ -123,12 +123,12 @@ pub fn agents<'a>(
     rows
 }
 
-type Projects<'a> = BTreeMap<(Option<usize>, &'a str), Vec<(u64, &'a Key, &'a Item)>>;
+type Projects<'a, R> = BTreeMap<(Option<usize>, &'a str), Vec<(R, &'a Key, &'a Item)>>;
 
-fn groups(projects: Projects<'_>) -> Vec<Row> {
+fn groups<R: Ord>(projects: Projects<'_, R>) -> Vec<Row> {
     let mut rows = Vec::new();
     for ((_, project), mut agents) in projects {
-        agents.sort_by_key(|(place, key, _)| (*place, *key));
+        agents.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         // A linked worktree has a branch of its own.
         let main = agents.iter().find(|(_, _, item)| item.worktree.is_empty());
         rows.push(Row::Group {
@@ -187,6 +187,8 @@ mod tests {
                 watched: false,
                 background: false,
                 stays: false,
+                process: None,
+                unused: false,
             };
             (key, item)
         };
@@ -204,8 +206,9 @@ mod tests {
                     unread: false,
                     stashed: key.id == "stashed",
                     parked: false,
-                    place_ms: 0,
                 },
+                // The later ones come first.
+                |key, _| std::cmp::Reverse(key.id.clone()),
                 |_| is_open,
             );
             let rows = rows.into_iter().map(|row| match row {
@@ -220,7 +223,7 @@ mod tests {
             });
             rows.collect()
         };
-        let front = ["mac:zoo c-branch", "b", "c", "dev:app a-branch", "a", ""];
+        let front = ["mac:zoo c-branch", "c", "b", "dev:app a-branch", "a", ""];
         assert_eq!(show(false), [&front[..], &["stashed 1"]].concat());
         let stashed = ["stashed 1", "mac:app stashed-branch", "stashed"];
         assert_eq!(show(true), [&front[..], &stashed].concat());

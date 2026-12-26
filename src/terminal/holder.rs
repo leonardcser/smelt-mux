@@ -40,6 +40,7 @@ pub async fn run(id: String, start: Start) -> Result<()> {
         title: String::new(),
         command: start.command,
         program: String::new(),
+        process: None,
         created_at_ms: 0,
         exit: None,
         id,

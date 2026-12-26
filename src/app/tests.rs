@@ -102,6 +102,8 @@ fn items(ids: &[&str]) -> News {
         watched: false,
         background: false,
         stays: false,
+        process: None,
+        unused: false,
     };
     News::Items(ids.iter().map(item).collect())
 }
@@ -316,7 +318,7 @@ async fn keys_of_the_list_work_on_what_the_finder_selects() {
     press(&mut app, "s");
     assert_eq!(list(&app), ">a1 stashed");
     press(&mut app, "dd");
-    assert!(app.stopping.contains(&key(&app, AGENT, "b2")));
+    assert!(app.stopping.contains_key(&key(&app, AGENT, "b2")));
     assert!(app.finder.unwrap().selected().is_none());
 }
 
@@ -338,7 +340,7 @@ async fn what_ends_work_asks_first() {
     press(&mut app, "dd");
     assert!(app.question.is_none());
     assert_eq!(list(&app), "");
-    // One that refuses is stopped only after a yes.
+    // One that refuses comes back, and is stopped only after a yes.
     let agent = key(&app, AGENT, "a3");
     app.stopped(&agent, false, Err("the prompt has unsent text".into()));
     assert_eq!(list(&app), ">a3");
@@ -350,6 +352,117 @@ async fn what_ends_work_asks_first() {
     assert_eq!(show(&app), "a[a1]");
     press(&mut app, "y");
     assert_eq!(show(&app), "");
+}
+
+/// What runs, each as the process that shows it.
+fn processes(known: &[(&str, u32)]) -> News {
+    let ids: Vec<_> = known.iter().map(|(id, _)| *id).collect();
+    let News::Items(mut items) = items(&ids) else {
+        unreachable!()
+    };
+    for (item, (_, process)) in items.iter_mut().zip(known) {
+        item.process = Some(*process);
+    }
+    News::Items(items)
+}
+
+#[tokio::test]
+async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_refuses() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "a3"]));
+    let agents = ["a1", "a2", "a3"].map(|id| key(&app, AGENT, id));
+    agents.iter().for_each(|key| app.open(key));
+    app.open(&agents[1]);
+    app.command(&Command::ClosePane);
+    assert_eq!(show(&app), "a[a1 a3]");
+    assert_eq!(app.agents().count(), 2);
+    app.stopped(&agents[1], false, Err("the prompt has unsent text".into()));
+    assert_eq!(show(&app), "a[a1 a2 a3]");
+    assert!(app.question.is_none());
+
+    app.open(&agents[1]);
+    app.command(&Command::ClosePane);
+    let question = app.question.as_ref().map(|question| &*question.text);
+    let expected = "close this pane? the prompt has unsent text";
+    assert_eq!(question, Some(expected));
+    press(&mut app, "y");
+    app.stopped(&agents[1], true, Ok(()));
+    app.learn(0, AGENT, items(&["a1", "a3"]));
+    assert_eq!(show(&app), "a[a1 a3]");
+}
+
+#[tokio::test]
+async fn a_terminal_and_the_agent_it_shows_are_one() {
+    let mut app = app();
+    app.learn(0, AGENT, processes(&[("a1", 11), ("a2", 12)]));
+    app.open(&key(&app, AGENT, "a2"));
+    app.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 12)]));
+    // The pane of the terminal is the one that stays, with the focus.
+    assert_eq!(show(&app), "a[a8 a9]");
+    let terminal = key(&app, TERMINAL, "a9");
+    assert_eq!(app.target(), Some(terminal.clone()));
+    let window = &app.saved.spaces[0].windows[1];
+    assert_eq!(app.window_name(window), "a2");
+
+    app.command(&Command::Agents);
+    assert_eq!(list(&app), ">a2 a1");
+    app.open_row();
+    assert_eq!(show(&app), "a[a8 a9]");
+    app.command(&Command::Agents);
+    press(&mut app, "dd");
+    assert_eq!(list(&app), ">a1");
+    assert_eq!(show(&app), "a[a8]");
+    app.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 12)]));
+    assert_eq!(show(&app), "a[a8]");
+    app.stopped(&key(&app, AGENT, "a2"), false, Err("no".into()));
+    assert_eq!(show(&app), "a[a8 a9]");
+
+    // Without its agent it is a terminal like any other.
+    app.learn(0, AGENT, processes(&[("a1", 11)]));
+    app.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 9)]));
+    assert_eq!(app.window_name(&app.saved.spaces[0].windows[1]), "a9");
+}
+
+/// Shows a preview of `key` that then says that it shows the session `id`.
+async fn show_moving(app: &mut App, key: &Key, id: &str) {
+    let command = smelt_pty::Command {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            format!("printf '\\033]7635;session;{id}\\007here'; exec cat"),
+        ],
+        ..smelt_pty::Command::default()
+    };
+    let terminal = Terminal::spawn(command, |_| {});
+    terminal.resize(80, 24);
+    app.views.insert(key.clone(), terminal);
+    while app.views.get(key).unwrap().terminal().session().is_none() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_tab_follows_its_user_to_another_session() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "b1"]));
+    let [first, second, third, new] = ["a1", "a2", "b1", "a7"].map(|id| key(&app, AGENT, id));
+    app.open(&second);
+    app.open(&first);
+    show_moving(&mut app, &first, "a7").await;
+    // The one before may end at the same time.
+    app.learn(0, AGENT, items(&["a2", "b1"]));
+    assert_eq!(show(&app), "a[a2 a7]");
+    assert_eq!(app.target(), Some(new.clone()));
+    assert!(app.views.get(&new).is_some());
+    app.learn(0, AGENT, items(&["a2", "a7", "b1"]));
+
+    // It goes to the project of the session, and to the tab this has already.
+    show_moving(&mut app, &new, "b1").await;
+    app.settle();
+    assert_eq!(show(&app), "a[a2] b[b1]");
+    show_moving(&mut app, &third, "a2").await;
+    app.settle();
+    assert_eq!(show(&app), "a[a2]");
 }
 
 #[test]
@@ -388,6 +501,28 @@ fn the_cursor_opens_the_section_it_moves_into_and_loops() {
     assert_eq!(list(&app), "a1 a2 >a3 a4");
     app.command(&Command::Stash);
     assert_eq!(list(&app), "a1 a2 >a4 stashed");
+}
+
+#[test]
+fn agents_are_in_the_order_of_their_tabs_and_move_with_them() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4"]));
+    app.open(&key(&app, AGENT, "a3"));
+    app.learn(0, TERMINAL, items(&["a9"]));
+    app.open(&key(&app, AGENT, "a2"));
+    app.command(&Command::Agents);
+    assert_eq!(list(&app), "a3 >a2 a1 a4");
+    press(&mut app, "K");
+    assert_eq!(show(&app), "a[a2 a9 a3]");
+    assert_eq!(list(&app), ">a2 a3 a1 a4");
+    // One without a tab gets one to have a place among them.
+    press(&mut app, "GK");
+    assert_eq!(show(&app), "a[a2 a9 a3 a4]");
+    assert_eq!(list(&app), "a2 a3 >a4 a1");
+    app.open(&key(&app, AGENT, "a4"));
+    app.saved.spaces[0].move_to(0);
+    app.command(&Command::Agents);
+    assert_eq!(list(&app), ">a4 a2 a3 a1");
 }
 
 #[test]

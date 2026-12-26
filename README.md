@@ -39,7 +39,8 @@ one of smelt or smelt-mux. After an update, start the app again.
 
 - An **agent** is a smelt session, whoever started it. You see the ones in the
   background too.
-- A **terminal** is a shell or a program such as a server.
+- A **terminal** is a shell or a program such as a server. Type `smelt` in a
+  shell, and its window is that of the agent until you leave smelt.
 - A **project** is a repository on a machine. It has **windows**, and each shows
   one agent or terminal, or several side by side.
 
@@ -58,7 +59,7 @@ them.
 | `C-a %`, `C-a "`            | Split to the right, or below             |
 | `C-a 1` to `9`, `n` `p` `l` | Another window                           |
 | `C-a` with an arrow         | Another pane                             |
-| `C-a z`, `C-a x`            | Only this pane, close it                 |
+| `C-a z`, `C-a x`            | Only this pane, end what is in it        |
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
 
@@ -72,8 +73,20 @@ it. There is one for each machine. It is in no list and ends with the app. A
 fresh one replaces it when another terminal ends and after five minutes, so only
 a change of your config since then may be missing in it.
 
-Closing asks first when something still runs there: a terminal ends with its
-pane, and an agent runs on. `y` closes it, any other key does not.
+What you close ends: the agent, or the terminal. It asks first if the agent
+still works or a terminal runs. `y` ends it, any other key does not. An agent
+that did not stop, such as one with unsent text, comes back and says why. Close
+it again to end it anyway.
+
+A window follows its agent. After `/clear` or `/resume` it shows the other
+session, and a session in which nothing was said ends.
+
+Drop files on a program of another machine, and they are copied there first.
+What you type meanwhile waits, and `esc` cancels. The machine keeps them for 7
+days in `~/.cache/smelt-mux/drops`.
+
+Images show in full where your terminal knows the graphics protocol of kitty, as
+Ghostty and kitty do, but not inside tmux.
 
 In the list:
 
@@ -85,9 +98,9 @@ In the list:
 | `y`, `Y`                    | Copy the path of its checkout, or of main |
 | `space space`, `R`          | Read or unread, mark all read             |
 | `s`, `w`                    | Stash it, park it until it is done        |
-| `dd`                        | Stop it. Asks first if it works           |
+| `dd`                        | End it, and its window                    |
 | `u`, `C-r`                  | Undo, redo                                |
-| `J`, `K`                    | Move it down or up in its project         |
+| `J`, `K`                    | Move it and its window down or up         |
 | `v`                         | Select several                            |
 | `n`, `N`                    | The next that needs you, the one before   |
 | `/`                         | Find                                      |
@@ -111,6 +124,9 @@ selected: `y` copies its path, `a` starts an agent there. `i` types again, and
 
 A count repeats a move, as in `5j`. `C-g` goes back from a preview to the list.
 The mouse works everywhere.
+
+The agents of a project are in the order of its windows. Those without one come
+last, and get one when you move them.
 
 The parked and the stashed ones are at the end of the list. Their section opens
 when you move into it and closes when you leave. After the last one comes the

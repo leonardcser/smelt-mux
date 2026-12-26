@@ -113,11 +113,8 @@ impl App {
             if finder.typing {
                 finder.change(|query| query.push_str(text.trim()));
             }
-        } else if let Some(key) = self.typing_into()
-            && !self.type_ahead(&key, Event::Paste(text.to_owned()))
-            && let Some(view) = self.views.get(&key)
-        {
-            view.terminal().paste(text);
+        } else if let Some(key) = self.typing_into() {
+            self.type_into(&key, Event::Paste(text.to_owned()));
         }
     }
 
@@ -202,11 +199,9 @@ impl App {
                 self.strokes.clear();
                 if let Some(target) = self.typing_into().filter(|_| alone) {
                     let again = key.code == KeyCode::Enter && self.retry(&target);
-                    if !again
-                        && !self.type_ahead(&target, Event::Key(key))
-                        && let Some(view) = self.views.get(&target)
-                    {
-                        view.terminal().key(key);
+                    let cancels = key.code == KeyCode::Esc && self.cancel_upload(&target);
+                    if !again && !cancels {
+                        self.type_into(&target, Event::Key(key));
                     }
                 }
             }
@@ -339,14 +334,16 @@ impl App {
                 let panes = window.map(|window| window.panes.all());
                 let keys = panes.into_iter().flatten().map(|pane| pane.key.clone());
                 let keys = keys.collect();
-                self.ask_to_close("this window", keys);
+                self.ask_to_end("close this window", keys);
             }
             Command::CloseProject => {
                 let keys = space.panes().map(|pane| pane.key.clone()).collect();
                 let project = space.project.clone();
-                self.ask_to_close(&project, keys);
+                self.ask_to_end(&format!("close {project}"), keys);
             }
-            Command::ClosePane => self.ask_to_close("this pane", target.into_iter().collect()),
+            Command::ClosePane => {
+                self.ask_to_end("close this pane", target.into_iter().collect());
+            }
             Command::BreakPane => space.break_out(),
             Command::Scroll => self.start_reading(),
             Command::Focus(direction) => self.focus_beside(*direction),
@@ -602,32 +599,36 @@ impl App {
     }
 
     fn stop_rows(&mut self) {
-        let (mut stopped, mut closed) = (Vec::new(), Vec::new());
+        let (mut agents, mut ends) = (0, Vec::new());
         let mut names = Vec::new();
         for row in self.selected_rows() {
             match row {
-                Row::Agent(key) => stopped.push(key),
+                Row::Agent(key) => {
+                    agents += 1;
+                    names.push(self.name(&key));
+                    ends.push(key);
+                }
                 Row::Space(space) => {
                     names.push(self.saved.spaces[space].project.clone());
                     let panes = self.saved.spaces[space].panes();
-                    closed.extend(panes.map(|pane| pane.key.clone()));
+                    ends.extend(panes.map(|pane| pane.key.clone()));
                 }
                 Row::Window(space, window) => {
                     let window = &self.saved.spaces[space].windows[window];
                     names.push(self.window_name(window));
                     let panes = window.panes.all();
-                    closed.extend(panes.into_iter().map(|pane| pane.key.clone()));
+                    ends.extend(panes.into_iter().map(|pane| pane.key.clone()));
                 }
                 _ => {}
             }
         }
         self.anchor = None;
-        if !stopped.is_empty() {
-            self.ask_to_stop(stopped);
-        }
-        if !closed.is_empty() {
-            self.ask_to_close(&names.join(", "), closed);
-        }
+        let what = match agents {
+            0 => format!("close {}", names.join(", ")),
+            1 => format!("stop {}", names[0]),
+            count => format!("stop {count} agents"),
+        };
+        self.ask_to_end(&what, ends);
     }
 
     /// Goes to the next agent that wants the user to look.
@@ -636,9 +637,11 @@ impl App {
             self.show_list(Tab::Agents);
         }
         let from = self.target();
+        let from = from.as_ref().map(|key| self.subject(key));
         let machines = self.machine_names();
         let status = |key: &Key, item: &_| self.saved.status(key, item);
-        let rows = super::rows::agents(self.agents(), &machines, status, |_| true);
+        let rank = |key: &Key, item: &_| self.rank(key, item);
+        let rows = super::rows::agents(self.agents(), &machines, status, rank, |_| true);
         let mut keys: Vec<Key> = rows
             .into_iter()
             .filter_map(|row| match row {
@@ -649,7 +652,7 @@ impl App {
         if !forward {
             keys.reverse();
         }
-        let at = keys.iter().position(|key| Some(key) == from.as_ref());
+        let at = keys.iter().position(|key| Some(key) == from);
         keys.rotate_left(at.map_or(0, |at| at + 1));
         let calls = |key: &&Key| status(key, &self.items[*key]).calls();
         let Some(next) = keys.iter().find(calls).cloned() else {

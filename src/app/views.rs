@@ -138,6 +138,15 @@ impl Views {
         });
     }
 
+    /// What shows `old` shows `new` by now.
+    pub fn rename(&mut self, old: &Key, new: &Key) {
+        self.remove(new);
+        self.pictures.retain(|(of, _)| of != old);
+        for view in self.views.iter_mut().filter(|view| view.key == *old) {
+            view.key = new.clone();
+        }
+    }
+
     /// Gives the program that shows `key` its size. It starts with the first.
     /// Returns whether it is about to draw for it.
     pub fn resize(&mut self, key: &Key, (width, height): (u16, u16)) -> bool {
