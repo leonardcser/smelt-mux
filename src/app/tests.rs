@@ -373,12 +373,29 @@ async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_refuses() {
     let agents = ["a1", "a2", "a3"].map(|id| key(&app, AGENT, id));
     agents.iter().for_each(|key| app.open(key));
     app.open(&agents[1]);
+    let command = smelt_pty::Command {
+        program: "cat".into(),
+        ..smelt_pty::Command::default()
+    };
+    let terminal = Terminal::spawn(command, Box::new(app.events()));
+    app.views.insert(agents[1].clone(), terminal);
     app.command(&Command::ClosePane);
     assert_eq!(show(&app), "a[a1 a3]");
     assert_eq!(app.agents().count(), 2);
+    // What was typed is still there, and so is the user.
     app.stopped(&agents[1], false, Err("the prompt has unsent text".into()));
     assert_eq!(show(&app), "a[a1 a2 a3]");
+    assert!(app.views.get(&agents[1]).is_some());
+    assert_eq!(app.target(), Some(agents[1].clone()));
     assert!(app.question.is_none());
+
+    // It may stop once the text is gone.
+    app.type_into(&agents[1], Event::Key(KeyCode::Backspace.into()));
+    app.command(&Command::ClosePane);
+    assert!(app.question.is_none());
+    app.input(&mut Surface::default(), Event::Paste("x".into()));
+    app.stopped(&agents[1], false, Err("the prompt has unsent text".into()));
+    assert_ne!(app.target(), Some(agents[1].clone()));
 
     app.open(&agents[1]);
     app.command(&Command::ClosePane);
@@ -387,6 +404,7 @@ async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_refuses() {
     assert_eq!(question, Some(expected));
     press(&mut app, "y");
     app.stopped(&agents[1], true, Ok(()));
+    assert!(app.views.get(&agents[1]).is_none());
     app.learn(0, AGENT, items(&["a1", "a3"]));
     assert_eq!(show(&app), "a[a1 a3]");
 }

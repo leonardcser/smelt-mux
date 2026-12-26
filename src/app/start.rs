@@ -200,7 +200,11 @@ impl App {
                 self.failed.insert(key.clone(), error);
                 self.unstarted.extend(beginning.map(|it| (key.clone(), it)));
             }
-            Err(error) => self.message = Some(format!("{}: {error}", key.machine)),
+            Err(error) => {
+                self.stopping.remove(key);
+                self.drop_view(key);
+                self.message = Some(format!("{}: {error}", key.machine));
+            }
             Ok((New { id, terminal }, cwd)) => {
                 let new = Key { id, ..key.clone() };
                 if !self.items.contains_key(&new) {
@@ -217,7 +221,8 @@ impl App {
                     self.correct_guess(&new);
                 } else {
                     // Its pane was closed, which ends it.
-                    self.stop(&new, true);
+                    self.rename(key, &new);
+                    self.stop(&new, false);
                 }
             }
         }

@@ -86,6 +86,14 @@ enum Held {
 
 impl App {
     pub fn input(&mut self, surface: &mut Surface, event: Event) {
+        let is_use = match &event {
+            Event::Key(key) => key.kind != KeyEventKind::Release,
+            Event::Mouse(mouse) => mouse.kind != MouseEventKind::Moved,
+            event => matches!(event, Event::Paste(_)),
+        };
+        if is_use {
+            self.closed = None;
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 self.message = None;

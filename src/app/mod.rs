@@ -262,6 +262,8 @@ pub struct App {
     reviving: HashSet<Key>,
     /// The windows they were in.
     stopping: HashMap<Key, Option<usize>>,
+    /// The pane in front that the last key closed.
+    closed: Option<Key>,
     /// Agents that did not stop, and why.
     refused: HashMap<Key, String>,
     /// The terminals that show agents, by agent.
@@ -366,6 +368,7 @@ impl App {
             awaited: None,
             reviving: HashSet::new(),
             stopping: HashMap::new(),
+            closed: None,
             refused: HashMap::new(),
             homes: BTreeMap::new(),
             leaving: HashMap::new(),
@@ -710,6 +713,9 @@ impl App {
         if self.guessed.remove(old) {
             self.guessed.insert(new.clone());
         }
+        if let Some(window) = self.stopping.remove(old) {
+            self.stopping.insert(new.clone(), window);
+        }
         self.unsaved = true;
     }
 
@@ -738,12 +744,21 @@ impl App {
 
     /// Closes the pane of something that ended, or that nobody wants to see.
     fn drop_pane(&mut self, key: &Key) {
+        self.drop_view(key);
+        self.close_pane(key);
+    }
+
+    /// Ends the program that shows something, with all that was typed there.
+    fn drop_view(&mut self, key: &Key) {
         self.views.remove(key);
+        self.typed.remove(key);
+        self.cancel_upload(key);
+    }
+
+    fn close_pane(&mut self, key: &Key) {
         self.failed.remove(key);
         self.unstarted.remove(key);
         self.guessed.remove(key);
-        self.typed.remove(key);
-        self.cancel_upload(key);
         self.saved.close_panes(|pane| pane == key);
         self.unsaved = true;
         if self.saved.spaces.is_empty() && self.screen == Screen::Front {
@@ -1046,15 +1061,24 @@ impl App {
     }
 
     /// Ends agents and terminals, and closes their panes. Without `now` an agent
-    /// may refuse, which brings it back.
+    /// may refuse, which brings it back with what was typed there.
     fn end(&mut self, keys: &[Key], now: bool) {
+        let front = self.target().filter(|_| self.screen == Screen::Front);
         for key in keys {
             let agent = self.subject(key).clone();
             let home = self.home(&agent).clone();
             if self.items.contains_key(&agent) || self.fresh.contains(&agent) {
                 self.stop(&agent, now);
+            } else if self.starting.contains_key(&home) {
+                // It stops once it has started.
+                self.stopping.insert(home.clone(), self.window_of(&home));
+            } else {
+                self.drop_view(&home);
             }
-            self.drop_pane(&home);
+            self.close_pane(&home);
+            if front.as_ref() == Some(&home) {
+                self.closed = Some(home);
+            }
         }
         self.refresh();
     }
@@ -1067,7 +1091,8 @@ impl App {
         let around = self.feed(&home).filter(|_| home != *key);
         let around = around.map(|feed| Arc::clone(&feed.source));
         let (tell, key) = (self.tell.clone(), key.clone());
-        let window = self.window_of(&home);
+        let before = self.stopping.get(&home).copied().flatten();
+        let window = self.window_of(&home).or(before);
         self.stopping.insert(home.clone(), window);
         self.stopping.insert(key.clone(), window);
         self.refused.remove(&key);
@@ -1101,6 +1126,10 @@ impl App {
             let space = &mut self.saved.spaces[at];
             let last = space.windows.len() - 1;
             space.shift(last, window.min(last));
+            // Unless the user went on with something else.
+            if self.closed.take_if(|closed| *closed == home).is_some() {
+                self.open(&home);
+            }
         }
     }
 

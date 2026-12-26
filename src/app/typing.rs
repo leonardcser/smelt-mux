@@ -19,6 +19,8 @@ pub struct Upload {
 impl App {
     /// Types a key or pastes text, now or once the program is ready for it.
     pub fn type_into(&mut self, key: &Key, event: Event) {
+        // It may have no reason to refuse any more.
+        self.refused.remove(&self.subject(key).clone());
         let waits = match self.views.get(key) {
             Some(view) => view.is_blank(),
             None => self.starting.contains_key(key),

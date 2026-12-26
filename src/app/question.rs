@@ -61,7 +61,10 @@ impl App {
 
     /// One did not stop, and says why.
     pub fn stopped(&mut self, key: &Key, now: bool, result: Result<(), String>) {
-        let Err(error) = result else { return };
+        let Err(error) = result else {
+            self.drop_view(&self.home(key).clone());
+            return;
+        };
         self.take_back(key);
         self.refresh();
         let text = format!("{} does not stop: {error}", self.name(key));
