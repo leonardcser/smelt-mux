@@ -6,7 +6,7 @@ use super::space::{Key, Space};
 use super::state::Status;
 use crate::source::Item;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Agents,
     Projects,

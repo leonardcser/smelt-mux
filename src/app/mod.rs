@@ -16,6 +16,7 @@ mod session;
 mod space;
 mod start;
 mod state;
+mod tabs;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -53,6 +54,7 @@ use rows::{Entry, Row, Section, Tab, Twig};
 use space::{Key, Pane, Space};
 use start::{Beginning, Launch, Spot};
 use state::{Marked, Saved};
+use tabs::Spotted;
 use typing::Upload;
 use usage::{Measure, Period, Span, Usage};
 use views::{Fate, Views};
@@ -213,6 +215,12 @@ pub struct App {
     pub top: usize,
     /// The other end of a selection of several rows.
     pub anchor: Option<usize>,
+    /// What the user was at when they last went to another tab.
+    at: Option<Spotted>,
+    /// What was selected in each tab.
+    left: HashMap<Tab, Spotted>,
+    /// The row that was selected in this tab when it came up.
+    landed: Option<Row>,
     pub sidebar: Split,
     /// The section that the cursor is in. The others are closed.
     section: Option<Section>,
@@ -347,6 +355,9 @@ impl App {
             sidebar: Split::new(Axis::Horizontal, sidebar),
             section: None,
             moved: Instant::now(),
+            at: None,
+            left: HashMap::new(),
+            landed: None,
             typing: false,
             finder: None,
             prompt: None,
@@ -902,44 +913,6 @@ impl App {
 
 /// What the user does.
 impl App {
-    fn show_list(&mut self, tab: Tab) {
-        let front = self.target().filter(|_| self.screen == Screen::Front);
-        self.screen = Screen::List;
-        self.tab = tab;
-        self.typing = false;
-        self.finder = None;
-        self.reading = None;
-        self.anchor = None;
-        self.refresh();
-        if let Some(front) = front {
-            let stops = self.stops();
-            let keys = stops.iter().map(|row| match row {
-                Row::Space(_) => None,
-                row => self.row_key(row),
-            });
-            let keys: Vec<_> = keys.collect();
-            let is_front = |key: &Option<Key>| key.as_ref() == Some(&front);
-            // Without a row of its own, an agent of the same project will do.
-            let is_near = |key: &Option<Key>| {
-                let item = key
-                    .as_ref()
-                    .and_then(|key| Some((key, self.items.get(key)?)));
-                let space = self.space();
-                item.zip(space)
-                    .is_some_and(|((key, item), space)| space.is(&key.machine, &item.project))
-            };
-            let agent = self.subject(&front);
-            let row = keys.iter().position(is_front);
-            if tab == Tab::Agents && self.agents().any(|(key, _)| key == agent) {
-                self.rest_on(Some(&Row::Agent(agent.clone())));
-            } else if let Some(at) = row.or_else(|| keys.iter().position(is_near)) {
-                self.rest_on(Some(&stops[at]));
-            }
-        }
-        // It is already in view, so its preview needs no rest.
-        self.moved = Instant::now() - REST;
-    }
-
     fn show_front(&mut self) {
         self.typing = false;
         self.finder = None;

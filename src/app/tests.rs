@@ -590,6 +590,47 @@ fn a_checkout_has_one_terminal() {
 }
 
 /// Shows a program that ends with `code`, until it did.
+#[test]
+fn the_tabs_stay_with_what_is_selected() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "b1", "b2"]));
+    app.learn(0, TERMINAL, items(&["a3", "c1"]));
+    app.open(&key(&app, AGENT, "b1"));
+    let tab = |app: &mut App| {
+        app.command(&Command::SwitchView(true));
+        app.rows.get(app.cursor).cloned()
+    };
+    let agent = |app: &App, id| Some(Row::Agent(key(app, AGENT, id)));
+    let space = |app: &App, project: &str| {
+        let at = app.saved.spaces.iter().position(|it| it.project == project);
+        at.unwrap()
+    };
+
+    app.command(&Command::Agents);
+    assert_eq!(app.rows.get(app.cursor).cloned(), agent(&app, "b1"));
+    let b = space(&app, "b");
+    assert_eq!(tab(&mut app), Some(Row::Window(b, 0)));
+    assert_eq!(tab(&mut app), None);
+    assert_eq!(tab(&mut app), agent(&app, "b1"));
+
+    // One without a window leads to its project, and back to itself.
+    press(&mut app, "ggj");
+    let a = space(&app, "a");
+    assert_eq!(tab(&mut app), Some(Row::Space(a)));
+    tab(&mut app);
+    assert_eq!(tab(&mut app), agent(&app, "a2"));
+
+    // A project without agents leads to the agent from before, and back.
+    tab(&mut app);
+    press(&mut app, "G");
+    let c = space(&app, "c");
+    let last = Some(Row::Window(c, 0));
+    assert_eq!(app.rows.get(app.cursor).cloned(), last);
+    tab(&mut app);
+    assert_eq!(tab(&mut app), agent(&app, "a2"));
+    assert_eq!(tab(&mut app), last);
+}
+
 async fn show_ending(app: &mut App, key: &Key, code: i32) {
     let command = smelt_pty::Command {
         program: "sh".into(),
