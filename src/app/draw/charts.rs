@@ -1,11 +1,12 @@
 //! The usage page: what all machines used, and how they are.
+//! Its charts are filled, and darker towards the bottom.
 
 use smelt_style::style::Color;
 use smelt_term::display_width;
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
-use super::{AGENT, COST, DIM, Painter, QUIET, RULE, fg, shorten};
+use super::{AGENT, COST, DIM, Painter, QUIET, RULE, fg, rgb, shorten};
 use crate::app::Hit;
 use crate::app::usage::{Measure, Part, Period, date, input, price, short, tokens};
 
@@ -15,6 +16,8 @@ const BARS: u16 = 8;
 const SCALE: u16 = 7;
 /// How many models or projects always show, if there are as many.
 const LEAST: u16 = 3;
+/// How bright the lowest row of a chart is, compared to the highest.
+const FADED: f64 = 0.3;
 
 impl Measure {
     fn color(self) -> Color {
@@ -116,7 +119,7 @@ impl Painter<'_> {
                 false => 0.0,
             };
             let eighths = (share * f64::from(BARS * 8)).ceil() as u64;
-            put_bar(slice, (col, bottom), bar, eighths, color);
+            put_bar(slice, Rect::new(col, top + 1, bar, BARS), eighths, color);
             let place = Rect::new(col, top + 1, each, BARS);
             self.hits
                 .record_local(slice.grid_rect(), place, Hit::Day(*day));
@@ -188,20 +191,30 @@ impl Painter<'_> {
     }
 }
 
-/// A bar that stands on the row above `bottom`.
-fn put_bar(slice: &mut GridSlice<'_>, at: (u16, u16), width: u16, eighths: u64, color: Color) {
-    const PARTS: [char; 8] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇'];
-    let (col, bottom) = at;
-    let full = (eighths / 8) as u16;
-    for x in col..col + width {
-        for up in 0..full {
-            slice.set(x, bottom - 1 - up, '█', fg(color));
+/// A bar that stands at the bottom of `place` and fills `eighths` of its rows.
+pub(super) fn put_bar(slice: &mut GridSlice<'_>, place: Rect, eighths: u64, color: Color) {
+    const PARTS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    for row in 0..place.height {
+        let below = u64::from(place.height - 1 - row) * 8;
+        let part = eighths.saturating_sub(below).min(8) as usize;
+        if part == 0 {
+            continue;
         }
-        let part = PARTS[(eighths % 8) as usize];
-        if part != ' ' {
-            slice.set(x, bottom - 1 - full, part, fg(color));
+        let style = fg(faded(color, row, place.height));
+        for col in place.x..place.right() {
+            slice.set(col, place.y + row, PARTS[part], style);
         }
     }
+}
+
+/// The color in a row of a chart.
+fn faded(color: Color, row: u16, tall: u16) -> Color {
+    let Color::Rgb { r, g, b } = color else {
+        return color;
+    };
+    let low = f64::from(row) / f64::from(tall.saturating_sub(1).max(1));
+    let part = |value: u8| (f64::from(value) * (1.0 - low * (1.0 - FADED))) as u8;
+    rgb(part(r), part(g), part(b))
 }
 
 /// A bar that starts at a cell and goes right.
