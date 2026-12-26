@@ -115,8 +115,9 @@ The mark of an agent says how it is:
 | orange `●` | It works                                                     |
 | orange `○` | It waits for something it started, and goes on by itself      |
 | orange `◌` | It is done, and processes it started still run               |
-| orange `?` | It needs you, and you have seen that                         |
-| violet `●` | It has something you have not seen                           |
+| violet `?` | It asks you something                                        |
+| orange `?` | It still waits for your answer, and you have seen that       |
+| violet `●` | It finished something you have not seen                      |
 | grey `○`   | It is done                                                   |
 | `✓`        | Its whole task is done                                       |
 
@@ -141,9 +142,10 @@ and wherever they work. They move and go away with it:
    ● port-tests +24
 ```
 
-`h` folds the tree below an agent, and `+24` says how many that hides. One that
-needs you shows even then. On an agent with nothing to fold, `h` goes to the one
-that started it. A click on the lines or on the number does the same.
+The tree below an agent is folded until you press `l`, and `+24` says how many
+that hides. One that needs you shows even then. `h` folds it again. On an agent
+with nothing to fold, `h` goes to the one that started it. A click on the lines or
+on the number does the same.
 
 What such an agent finishes is news for the one that started it, so it does not
 call you. It does when it asks something, once you typed something else than an

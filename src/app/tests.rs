@@ -706,6 +706,8 @@ async fn agents_hang_below_the_one_that_started_them_and_fold() {
     let mut app = app();
     app.learn(0, AGENT, started(&TEAM));
     app.show_list(Tab::Agents);
+    assert_eq!(tree(&app), "a1 +5\na2\n");
+    press(&mut app, "zR");
     let open = "a1\n├─ a3\n│  ├─ a4\n│  └─ a5\n└─ a6\n   └─ b7\na2\n";
     assert_eq!(tree(&app), open);
 
@@ -778,7 +780,7 @@ async fn an_agent_ends_alone_or_with_those_it_started() {
     let mut app = app();
     app.learn(0, AGENT, started(&TEAM));
     app.show_list(Tab::Agents);
-    press(&mut app, "ggdd");
+    press(&mut app, "zRggdd");
     let question = app.question.as_ref().map(|question| &*question.text);
     let expected = "stop a1? 1 of the 5 agents it started still works";
     assert_eq!(question, Some(expected));

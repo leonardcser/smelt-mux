@@ -80,6 +80,10 @@ impl App {
         std::iter::successors(self.parent(key), |key| self.parent(key))
     }
 
+    fn is_parent(&self, key: &Key) -> bool {
+        self.agents().any(|(it, _)| self.parent(it) == Some(key))
+    }
+
     /// Whether it shows even where it is folded away.
     pub fn stands_out(&self, key: &Key, item: &Item) -> bool {
         let status = self.status(key, item);
@@ -138,8 +142,7 @@ impl App {
         let Some(key) = self.selected_agent() else {
             return;
         };
-        let has_others = self.agents().any(|(it, _)| self.parent(it) == Some(&key));
-        if has_others && !self.saved.is_folded(&key) {
+        if self.is_parent(&key) && !self.saved.is_folded(&key) {
             self.set_folded(&key, true);
         } else if let Some(parent) = self.twigs.get(&key).and_then(|twig| twig.parent.clone()) {
             self.anchor = None;
@@ -148,7 +151,7 @@ impl App {
     }
 
     pub fn unfold(&mut self) {
-        if let Some(key) = self.selected_agent() {
+        if let Some(key) = self.selected_agent().filter(|key| self.is_parent(key)) {
             self.set_folded(&key, false);
         }
     }

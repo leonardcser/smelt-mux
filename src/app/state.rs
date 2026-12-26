@@ -18,8 +18,8 @@ pub struct Saved {
     /// The open projects, the one used last at the end.
     pub spaces: Vec<Space>,
     marks: BTreeMap<String, Marks>,
-    /// The agents that hide those they started.
-    folded: BTreeSet<String>,
+    /// The agents that do not hide those they started.
+    unfolded: BTreeSet<String>,
     /// What finished before the app was first used counts as seen.
     since_ms: u64,
     /// The width of the list.
@@ -71,7 +71,7 @@ impl Default for Saved {
         Self {
             spaces: Vec::new(),
             marks: BTreeMap::new(),
-            folded: BTreeSet::new(),
+            unfolded: BTreeSet::new(),
             since_ms: now_ms(),
             sidebar: 48,
         }
@@ -150,13 +150,13 @@ impl Saved {
     }
 
     pub fn is_folded(&self, key: &Key) -> bool {
-        self.folded.contains(&name(key))
+        !self.unfolded.contains(&name(key))
     }
 
     pub fn set_folded(&mut self, key: &Key, folded: bool) {
         match folded {
-            true => self.folded.insert(name(key)),
-            false => self.folded.remove(&name(key)),
+            true => self.unfolded.remove(&name(key)),
+            false => self.unfolded.insert(name(key)),
         };
     }
 
@@ -216,7 +216,7 @@ impl Saved {
         let prefix = format!("{machine} {source} ");
         let stays = |name: &String| name.strip_prefix(&prefix).is_none_or(&lives);
         self.marks.retain(|name, _| stays(name));
-        self.folded.retain(stays);
+        self.unfolded.retain(stays);
     }
 }
 
