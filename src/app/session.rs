@@ -2,7 +2,8 @@
 //! typed `smelt` in. Such a terminal and its agent are one thing.
 
 use super::keys::Checkout;
-use super::space::{Key, Pane};
+use super::rows::Row;
+use super::space::Key;
 use super::{App, Space, Station};
 use crate::source::Kind;
 
@@ -46,13 +47,14 @@ impl App {
         }
     }
 
-    /// Notices the previews whose user went to another session. The pane goes with
-    /// them, unless that session has one already.
+    /// Notices the previews whose user went to another session. What shows them
+    /// goes along: the pane, unless that session has one already, and the
+    /// selection in the list.
     pub fn follow(&mut self) {
-        let panes = self.panes().filter_map(|pane| {
-            let address = self.views.get(&pane.key)?.terminal().session()?;
-            let machine = &self.station(&pane.key.machine)?.machine;
-            if address == machine.address(&pane.key.id) {
+        let moved = self.views.iter().filter_map(|view| {
+            let address = view.terminal().session()?;
+            let machine = &self.station(&view.key.machine)?.machine;
+            if address == machine.address(&view.key.id) {
                 return None;
             }
             let mut stations = self.stations.iter();
@@ -60,36 +62,42 @@ impl App {
             let new = Key {
                 machine,
                 id,
-                ..pane.key.clone()
+                ..view.key.clone()
             };
-            Some((pane.key.clone(), new))
+            Some((view.key.clone(), new))
         });
-        for (old, new) in panes.collect::<Vec<_>>() {
+        for (old, new) in moved.collect::<Vec<_>>() {
             self.go_along(&old, &new);
         }
     }
 
     fn go_along(&mut self, old: &Key, new: &Key) {
+        // The user goes on typing there.
+        if let Some(row) = self.rows.get_mut(self.cursor)
+            && row.agent() == Some(old)
+        {
+            *row = Row::Agent(new.clone());
+        }
         let home = self.home(new).clone();
         if self.window_of(&home).is_some() {
-            self.turn_to(&home);
+            if self.window_of(old).is_some() {
+                self.turn_to(&home);
+            }
             self.drop_pane(old);
         } else {
+            let cwd = self.cwd(old).unwrap_or_default().to_owned();
             self.views.rename(old, new);
             self.rename(old, new);
             let known = self.items.get(new);
             let known = known.map(|item| (item.cwd.clone(), item.label()));
             let unnamed = self.feed(new).map_or("", |feed| feed.source.unnamed());
+            let (cwd, name) = known.unwrap_or((cwd, unnamed.to_owned()));
             if let Some(pane) = self.pane_mut(new) {
-                let cwd = pane.cwd.clone();
-                (pane.cwd, pane.name) = known.unwrap_or((cwd, unnamed.to_owned()));
+                (pane.cwd, pane.name) = (cwd.clone(), name.clone());
             }
             if !self.items.contains_key(new) {
                 self.fresh.insert(new.clone());
-                let pane = self.panes().find(|pane| pane.key == *new);
-                if let Some(Pane { cwd, name, .. }) = pane.cloned() {
-                    self.expect(new, &cwd, Checkout::Selected, name);
-                }
+                self.expect(new, &cwd, Checkout::Selected, name);
             }
             // It may be one of another project.
             self.guessed.insert(new.clone());

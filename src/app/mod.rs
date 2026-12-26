@@ -654,7 +654,9 @@ impl App {
         let panes: HashSet<_> = self.panes().map(|pane| pane.key.clone()).collect();
         self.saved.keep(&name, source, |id| {
             let is = |key: &Key| is_ours(key) && key.id == id;
-            let mut known = told.keys().chain(&panes).chain(self.expected.keys());
+            let stopped = self.done.iter().filter_map(Change::stopped);
+            let known = told.keys().chain(&panes).chain(self.expected.keys());
+            let mut known = known.chain(stopped);
             known.any(is)
         });
         self.items.extend(told);

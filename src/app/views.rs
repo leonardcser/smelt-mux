@@ -102,6 +102,10 @@ impl Views {
         self.views.iter().find(|view| view.key == *key)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &View> {
+        self.views.iter()
+    }
+
     /// What to draw for one that has nothing to see yet.
     pub fn picture(&self, key: &Key) -> Option<&Picture> {
         let (_, picture) = self.pictures.iter().find(|(of, _)| of == key)?;

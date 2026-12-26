@@ -14,6 +14,16 @@ pub enum Change {
     Stopped(Key, Box<Item>),
 }
 
+impl Change {
+    /// What it would bring back.
+    pub fn stopped(&self) -> Option<&Key> {
+        match self {
+            Self::Stopped(key, _) => Some(key),
+            Self::Marks(_) => None,
+        }
+    }
+}
+
 impl App {
     /// Gives the selected agents a mark, or takes it away once all have it. The
     /// cursor stays where it is when they go out of the way, and goes along when

@@ -484,6 +484,24 @@ async fn a_tab_follows_its_user_to_another_session() {
     assert_eq!(show(&app), "a[a2]");
 }
 
+#[tokio::test]
+async fn typing_in_the_list_goes_on_in_another_session() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "b1"]));
+    press(&mut app, "j");
+    let previewed = key(&app, AGENT, "a2");
+    show_moving(&mut app, &previewed, "a7").await;
+    app.typing = true;
+    app.settle();
+    assert_eq!(list(&app), "a1 a2 >a7 b1");
+    app.learn(0, AGENT, items(&["a1", "b1"]));
+    assert_eq!(list(&app), "a1 >a7 b1");
+    app.learn(0, AGENT, items(&["a1", "a7", "b1"]));
+    assert_eq!(list(&app), "a1 >a7 b1");
+    assert!(app.typing);
+    assert_eq!(show(&app), "");
+}
+
 #[test]
 fn a_directory_shows_what_is_open_there_and_waits_for_its_machine() {
     let mut app = app();
@@ -736,16 +754,21 @@ async fn the_list_shows_what_the_user_did_before_a_source_tells() {
     assert_eq!(list(&app), ">a9 a2");
     app.learn(0, AGENT, items(&["a2", "a9"]));
 
-    // One that comes back is there before it is told that it was gone.
-    press(&mut app, "Gdd");
+    // One that comes back is there before it is told that it was gone, and as
+    // the user left it.
+    press(&mut app, "Gsjdd");
     assert_eq!(list(&app), ">a9");
     press(&mut app, "u");
-    assert_eq!(list(&app), ">a9 a2");
+    assert_eq!(list(&app), ">a9 stashed");
     app.learn(0, AGENT, items(&["a9"]));
-    assert_eq!(list(&app), ">a9 a2");
+    assert_eq!(list(&app), ">a9 stashed");
     app.revived(&agents[1], Ok("a2".into()));
     app.learn(0, AGENT, items(&["a2", "a9"]));
-    assert_eq!(list(&app), ">a9 a2");
+    assert_eq!(list(&app), ">a9 stashed");
+    press(&mut app, "jdd");
+    app.learn(0, AGENT, items(&["a9"]));
+    press(&mut app, "u");
+    assert_eq!(list(&app), ">a9 stashed");
 }
 
 /// Agents of one project, each with the one that started it and whether it needs
