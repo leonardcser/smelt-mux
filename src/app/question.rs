@@ -3,27 +3,44 @@
 use super::App;
 use super::space::Key;
 
-/// Covers the status line until it is answered. Any key but `y` means no.
+/// Covers the status line until it is answered. Any other key means no.
 pub struct Question {
     pub text: String,
-    /// What a yes ends, whatever it does.
+    pub answers: Vec<Answer>,
+}
+
+pub struct Answer {
+    pub key: &'static str,
+    pub text: &'static str,
+    /// What it ends, whatever that does.
     ends: Vec<Key>,
 }
 
 impl App {
-    fn ask(&mut self, text: String, ends: Vec<Key>) {
+    fn ask(&mut self, text: String, answers: &[(&'static str, &'static str, &[Key])]) {
+        let answers = answers.iter().map(|(key, text, ends)| Answer {
+            key,
+            text,
+            ends: ends.to_vec(),
+        });
         self.message = None;
-        self.question = Some(Question { text, ends });
+        self.question = Some(Question {
+            text,
+            answers: answers.collect(),
+        });
     }
 
-    pub fn answer_question(&mut self, yes: bool) {
-        if let Some(question) = self.question.take().filter(|_| yes) {
-            self.end(&question.ends, true);
+    pub fn answer_question(&mut self, key: &str) {
+        let answers = self.question.take().map(|question| question.answers);
+        let mut answers = answers.into_iter().flatten();
+        if let Some(answer) = answers.find(|answer| answer.key == key) {
+            self.end(&answer.ends, true);
         }
     }
 
     /// Ends agents and terminals with their panes, and asks first if that ends
-    /// work. `what` says what the user does.
+    /// work, or if they started agents that would run on. `what` says what the
+    /// user does.
     pub fn ask_to_end(&mut self, what: &str, keys: Vec<Key>) {
         let mut keys: Vec<_> = keys.iter().map(|key| self.subject(key).clone()).collect();
         keys.sort();
@@ -52,10 +69,29 @@ impl App {
                 count => Some(format!("{count} terminals end")),
             },
         ];
-        let why: Vec<_> = why.into_iter().flatten().collect();
-        match why.is_empty() {
-            true => self.end(&keys, false),
-            false => self.ask(format!("{what}? {}", why.join(", ")), keys),
+        let below = self.agents().filter(|(key, _)| self.is_below(key, &keys));
+        let below: Vec<_> = below.filter(|(key, _)| !keys.contains(key)).collect();
+        let busy = below.iter().filter(|(_, item)| item.is_busy()).count();
+        let started = match (below.len(), busy) {
+            (0, _) => None,
+            (1, 0) => Some("an agent it started runs on".to_owned()),
+            (1, _) => Some("an agent it started still works".to_owned()),
+            (count, 0) => Some(format!("{count} agents it started run on")),
+            (count, 1) => Some(format!("1 of the {count} agents it started still works")),
+            (count, busy) => Some(format!(
+                "{busy} of the {count} agents it started still work"
+            )),
+        };
+        let why: Vec<_> = why.into_iter().chain([started]).flatten().collect();
+        let text = format!("{what}? {}", why.join(", "));
+        let below: Vec<_> = below.into_iter().map(|(key, _)| key.clone()).collect();
+        if why.is_empty() {
+            self.end(&keys, false);
+        } else if below.is_empty() {
+            self.ask(text, &[("y", "yes", &keys)]);
+        } else {
+            let all = [&keys[..], &below].concat();
+            self.ask(text, &[("a", "end all", &all), ("o", "only this", &keys)]);
         }
     }
 
@@ -76,7 +112,8 @@ impl App {
         if now || !in_list || self.question.is_some() || self.prompt.is_some() {
             self.message = Some(text);
         } else {
-            self.ask(format!("{text}. stop it anyway?"), vec![key.clone()]);
+            let key = std::slice::from_ref(key);
+            self.ask(format!("{text}. stop it anyway?"), &[("y", "yes", key)]);
         }
     }
 

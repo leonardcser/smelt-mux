@@ -138,6 +138,8 @@ pub struct Item {
     pub process: Option<u32>,
     /// An agent that nobody asked anything yet.
     pub unused: bool,
+    /// The address of the agent that started it.
+    pub started_by: Option<String>,
 }
 
 impl Item {

@@ -325,5 +325,6 @@ fn item(record: Record) -> Item {
         stays: !record.command.is_empty(),
         process: record.process,
         unused: false,
+        started_by: None,
     }
 }

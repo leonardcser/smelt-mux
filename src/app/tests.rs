@@ -104,6 +104,7 @@ fn items(ids: &[&str]) -> News {
         stays: false,
         process: None,
         unused: false,
+        started_by: None,
     };
     News::Items(ids.iter().map(item).collect())
 }
@@ -658,4 +659,133 @@ fn a_click_beside_the_rows_of_the_sidebar_stops_typing() {
     };
     app.input(&mut Surface::default(), Event::Mouse(click));
     assert!(!app.typing);
+}
+
+/// Agents of one project, each with the one that started it and whether it needs
+/// its user.
+fn started(agents: &[(&str, &str, State)]) -> News {
+    let ids: Vec<_> = agents.iter().map(|(id, ..)| *id).collect();
+    let News::Items(mut news) = items(&ids) else {
+        unreachable!()
+    };
+    for (item, (_, starter, state)) in news.iter_mut().zip(agents) {
+        item.started_by = Some(starter.to_string()).filter(|id| !id.is_empty());
+        item.state = state.clone();
+        item.since_ms = u64::MAX;
+        item.finished_at_ms = Some(u64::MAX - 1);
+    }
+    News::Items(news)
+}
+
+/// The list as a tree, with how many are folded away.
+fn tree(app: &App) -> String {
+    let keys = app.rows.iter().filter_map(Row::agent);
+    let rows = keys.map(|key| {
+        let twig = &app.twigs[key];
+        let hidden = match twig.hidden {
+            0 => String::new(),
+            count => format!(" +{count}"),
+        };
+        format!("{}{}{hidden}\n", twig.gutter, key.id)
+    });
+    rows.collect()
+}
+
+const TEAM: [(&str, &str, State); 7] = [
+    ("a1", "", State::Idle),
+    ("a2", "", State::Idle),
+    ("a3", "a1", State::Working),
+    ("a4", "a3", State::Idle),
+    ("a5", "a3", State::Idle),
+    ("a6", "a1", State::Idle),
+    ("b7", "dev/a6", State::Idle),
+];
+
+#[tokio::test]
+async fn agents_hang_below_the_one_that_started_them_and_fold() {
+    let mut app = app();
+    app.learn(0, AGENT, started(&TEAM));
+    app.show_list(Tab::Agents);
+    let open = "a1\n├─ a3\n│  ├─ a4\n│  └─ a5\n└─ a6\n   └─ b7\na2\n";
+    assert_eq!(tree(&app), open);
+
+    press(&mut app, "ggjjhhhh");
+    assert_eq!(list(&app), ">a1 a2");
+    assert_eq!(tree(&app), "a1 +5\na2\n");
+    press(&mut app, "l");
+    assert_eq!(tree(&app), "a1\n├─ a3 +2\n└─ a6\n   └─ b7\na2\n");
+    press(&mut app, "zR");
+    assert_eq!(tree(&app), open);
+    press(&mut app, "GkzM");
+    assert_eq!(list(&app), ">a1 a2");
+
+    // One that needs its user shows, and so does the one they look at.
+    let mut asks = TEAM;
+    asks[4].2 = State::NeedsYou;
+    app.learn(0, AGENT, started(&asks));
+    assert_eq!(tree(&app), "a1 +4\n└─ a5\na2\n");
+    app.open(&key(&app, AGENT, "a6"));
+    app.show_list(Tab::Agents);
+    assert_eq!(list(&app), "a1 a5 >a6 a2");
+    press(&mut app, "j");
+    assert_eq!(list(&app), "a1 a5 >a2");
+
+    // They move and go away together.
+    press(&mut app, "zRK");
+    assert_eq!(list(&app), ">a2 a1 a3 a4 a5 a6 b7");
+    press(&mut app, "js");
+    assert_eq!(list(&app), ">a2 stashed");
+    let calls = app
+        .agents()
+        .filter(|(key, item)| app.status(key, item).calls());
+    assert_eq!(calls.map(|(key, _)| &*key.id).collect::<Vec<_>>(), ["a2"]);
+}
+
+#[tokio::test]
+async fn what_an_agent_finishes_is_news_for_the_one_that_started_it() {
+    let mut app = app();
+    let calls = |app: &App| {
+        let calls = app
+            .agents()
+            .filter(|(key, item)| app.status(key, item).calls());
+        calls
+            .map(|(key, _)| key.id.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut team = TEAM;
+    team[3].2 = State::NeedsYou;
+    app.learn(0, AGENT, started(&team));
+    assert_eq!(calls(&app), "a1 a2 a4");
+
+    // One that the user talks to is theirs, but not one that they only answer.
+    for id in ["a4", "a6"] {
+        let key = key(&app, AGENT, id);
+        app.type_into(&key, Event::Key(KeyCode::Enter.into()));
+    }
+    let News::Items(mut later) = started(&TEAM) else {
+        unreachable!()
+    };
+    later
+        .iter_mut()
+        .for_each(|item| item.finished_at_ms = Some(u64::MAX));
+    app.learn(0, AGENT, News::Items(later));
+    assert_eq!(calls(&app), "a1 a2 a6");
+}
+
+#[tokio::test]
+async fn an_agent_ends_alone_or_with_those_it_started() {
+    let mut app = app();
+    app.learn(0, AGENT, started(&TEAM));
+    app.show_list(Tab::Agents);
+    press(&mut app, "ggdd");
+    let question = app.question.as_ref().map(|question| &*question.text);
+    let expected = "stop a1? 1 of the 5 agents it started still works";
+    assert_eq!(question, Some(expected));
+    press(&mut app, "y");
+    assert_eq!(app.agents().count(), 7);
+    press(&mut app, "ddo");
+    assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\na6\n└─ b7\n");
+    press(&mut app, "Gkdda");
+    assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\n");
 }

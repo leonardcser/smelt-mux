@@ -4,6 +4,7 @@ mod charts;
 mod machines;
 
 use std::io::{self, Write};
+use std::ops::Range;
 use std::sync::Arc;
 
 use smelt_style::style::{Color, Style};
@@ -32,8 +33,12 @@ const POPUP: PaintId = PaintId(5);
 /// The first pane of the window in front.
 pub const PANES: u64 = 100;
 
+/// The column where what a project has starts.
+const LEFT: u16 = 3;
+
 /// Lines, in the grays of smelt.
 const RULE: Color = Color::AnsiValue(237);
+const TREE: Color = Color::AnsiValue(239);
 const ACTIVE_RULE: Color = Color::AnsiValue(245);
 /// Text that is there to be found, not to be read.
 const DIM: Color = Color::AnsiValue(242);
@@ -387,10 +392,17 @@ impl Painter<'_> {
                 slice.set_terminal_cursor_position(0, row);
             }
             self.row(slice, row, at, selected);
+            if let Some(twig) = row_at.agent().and_then(|key| app.twigs.get(key))
+                && let Some(parent) = &twig.parent
+            {
+                let place = Rect::new(LEFT, row, display_width(&twig.gutter), 1);
+                let hit = Hit::Fold(parent.clone());
+                self.hits.record_local(slice.grid_rect(), place, hit);
+            }
         }
     }
 
-    fn row(&self, slice: &mut GridSlice<'_>, row: u16, at: usize, selected: bool) {
+    fn row(&mut self, slice: &mut GridSlice<'_>, row: u16, at: usize, selected: bool) {
         let app = self.app;
         let base = match selected {
             true => fg(Color::White).bg(SELECTED).bold(),
@@ -435,7 +447,7 @@ impl Painter<'_> {
                 let at = *window;
                 let window = &app.saved.spaces[*space].windows[at];
                 let (glyph, color) = app.window_glyph(window);
-                let col = slice.put_str(3, row, &format!("{glyph} "), base.fg(color));
+                let col = slice.put_str(LEFT, row, &format!("{glyph} "), base.fg(color));
                 let col = slice.put_str(col, row, &format!("{} ", at + 1), base.fg(QUIET));
                 let mut name = app.window_name(window);
                 let others = window.panes.all().len() - 1;
@@ -447,7 +459,10 @@ impl Painter<'_> {
             }
             Row::Agent(key) => {
                 if let Some(item) = app.items.get(key) {
-                    app.agent_row(slice, row, (key, item), selected);
+                    let hidden = app.agent_row(slice, row, (key, item), selected);
+                    let place = Rect::new(hidden.start, row, hidden.end - hidden.start, 1);
+                    let hit = Hit::Fold(key.clone());
+                    self.hits.record_local(slice.grid_rect(), place, hit);
                 }
             }
         }
@@ -506,8 +521,10 @@ impl Painter<'_> {
         if let Some(question) = &app.question {
             let text = shorten(&question.text, slice.width().saturating_sub(24));
             let col = slice.put_str(1, 0, &text, bar.fg(AGENT).bold()) + 2;
-            let col = slice.put_str(col, 0, "y", bar.fg(Color::White).bold());
-            let col = slice.put_str(col, 0, " yes  ", bar.fg(DIM));
+            let col = question.answers.iter().fold(col, |col, answer| {
+                let col = slice.put_str(col, 0, answer.key, bar.fg(Color::White).bold());
+                slice.put_str(col, 0, &format!(" {}  ", answer.text), bar.fg(DIM))
+            });
             let col = slice.put_str(col, 0, "any key", bar.fg(Color::White).bold());
             slice.put_str(col, 0, " no", bar.fg(DIM));
             return;
@@ -666,7 +683,7 @@ impl Painter<'_> {
             let agents = app.items.iter();
             let calls = agents
                 .filter(|(key, _)| app.is_agent(key))
-                .filter(|(key, item)| app.saved.status(key, item).calls())
+                .filter(|(key, item)| app.status(key, item).calls())
                 .count();
             if calls > 0 {
                 parts.push((format!("● {calls} "), fg(UNREAD)));
@@ -752,8 +769,7 @@ impl App {
     fn agent(&self, key: &Key) -> Option<(&Item, Status)> {
         let key = self.subject(key);
         let item = self.items.get(key)?;
-        self.is_agent(key)
-            .then(|| (item, self.saved.status(key, item)))
+        self.is_agent(key).then(|| (item, self.status(key, item)))
     }
 
     /// How an agent is, or nothing for a terminal without one.
@@ -837,7 +853,7 @@ impl App {
 
     /// Whether another agent next to this one works in the same worktree.
     fn shares_worktree(&self, key: &Key, item: &Item) -> bool {
-        let section = |key, item| Section::of(self.saved.status(key, item));
+        let section = |key, item| self.section(key, item);
         self.agents().any(|(other, its)| {
             other != key
                 && other.machine == key.machine
@@ -846,16 +862,15 @@ impl App {
         })
     }
 
-    /// An agent goes by its worktree, or by its slug if it has none. Agents that
-    /// share a worktree have both.
+    /// Returns the columns that say how many are folded away below the agent.
     fn agent_row(
         &self,
         slice: &mut GridSlice<'_>,
         row: u16,
         (key, item): (&Key, &Item),
         selected: bool,
-    ) {
-        let status = self.saved.status(key, item);
+    ) -> Range<u16> {
+        let status = self.status(key, item);
         let (text, dim) = match (selected, status.stashed) {
             (true, _) => {
                 let style = fg(Color::White).bg(SELECTED).bold();
@@ -865,7 +880,10 @@ impl App {
             _ => (fg(AGENT), fg(Color::DarkGrey)),
         };
         let (icon, color) = glyph(item, status, selected);
-        let col = slice.put_str(3, row, &format!("{icon} "), text.fg(color));
+        let twig = self.twigs.get(key).cloned().unwrap_or_default();
+        let lines = if selected { dim } else { fg(TREE) };
+        let col = slice.put_str(LEFT, row, &twig.gutter, lines);
+        let col = slice.put_str(col, row, &format!("{icon} "), text.fg(color));
 
         let age = match item.state {
             State::Working | State::Waiting => String::new(),
@@ -874,23 +892,53 @@ impl App {
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
 
+        // It may hang below one of another project.
+        let above = twig.parent.and_then(|parent| {
+            let project = &self.items.get(&parent)?.project;
+            Some((parent.machine, project))
+        });
+        let is_elsewhere = above.is_some_and(|above| above != (key.machine.clone(), &item.project));
+        let col = match is_elsewhere {
+            true => self.put_project(slice, (col, row), (&key.machine, &item.project), dim) + 1,
+            false => col,
+        };
+        let hidden = match twig.hidden {
+            0 => String::new(),
+            count => format!(" +{count}"),
+        };
+        let end = end.saturating_sub(display_width(&hidden));
+        let col = self.put_agent(slice, (col, row), end, (key, item), text);
+        let color = if twig.works { WORKING } else { QUIET };
+        col..slice.put_str(col, row, &hidden, text.fg(color))
+    }
+
+    /// Writes what an agent is called, and returns the column after it. An agent
+    /// goes by its worktree, or by its slug if it has none. Agents that share a
+    /// worktree have both.
+    fn put_agent(
+        &self,
+        slice: &mut GridSlice<'_>,
+        (col, row): (u16, u16),
+        end: u16,
+        (key, item): (&Key, &Item),
+        text: Style,
+    ) -> u16 {
         let room = end.saturating_sub(col);
         if item.worktree.is_empty() {
-            slice.put_str(col, row, &shorten(&item.name, room), text);
-            return;
+            return slice.put_str(col, row, &shorten(&item.name, room), text);
         }
-        let style = match selected || status.stashed {
-            true => text,
-            false => fg(WORKTREE),
+        // Only a plain row shows the worktree in a color of its own.
+        let style = match text == fg(AGENT) {
+            true => fg(WORKTREE),
+            false => text,
         };
         if !self.shares_worktree(key, item) {
-            slice.put_str(col, row, &shorten(&item.label(), room), style);
-            return;
+            return slice.put_str(col, row, &shorten(&item.label(), room), style);
         }
         let worktree = shorten(&item.label(), room / 2);
         let col = slice.put_str(col, row, &worktree, style) + 1;
         let name = shorten(&item.name, end.saturating_sub(col));
-        slice.put_str(col, row, &name, text);
+        slice.put_str(col, row, &name, text)
     }
 
     /// What the finder found, with the matched characters marked. A long text

@@ -117,6 +117,9 @@ pub enum Command {
     SwitchView(bool),
     /// Moves what is selected in the list.
     Shift(bool),
+    /// Hides the agents that one started, or shows them.
+    Fold(bool),
+    FoldAll(bool),
     ToggleRead,
     ReadAll,
     Stash,
@@ -385,6 +388,10 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
             "N",
             "previous that needs you",
         ),
+        (List, "fold", Fold(true), "h <left>", "fold, or go up"),
+        (List, "unfold", Fold(false), "l <right>", "unfold"),
+        (List, "fold-all", FoldAll(true), "zM", "fold all"),
+        (List, "unfold-all", FoldAll(false), "zR", "unfold all"),
         (List, "open", Open, "<enter>", "open"),
         (List, "type", Type, "i", "type in the preview"),
         (List, "next-view", SwitchView(true), "<tab>", "next view"),

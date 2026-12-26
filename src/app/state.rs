@@ -1,6 +1,6 @@
 //! What the app remembers: what is open and what its user has seen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +18,8 @@ pub struct Saved {
     /// The open projects, the one used last at the end.
     pub spaces: Vec<Space>,
     marks: BTreeMap<String, Marks>,
+    /// The agents that hide those they started.
+    folded: BTreeSet<String>,
     /// What finished before the app was first used counts as seen.
     since_ms: u64,
     /// The width of the list.
@@ -34,6 +36,8 @@ struct Marks {
     /// Out of the way until it is done or needs its user. The time is that of
     /// the state it is in.
     parked_ms: Option<u64>,
+    /// The user talked to one that another agent started.
+    talked: bool,
 }
 
 /// The marks of some agents at one time.
@@ -67,6 +71,7 @@ impl Default for Saved {
         Self {
             spaces: Vec::new(),
             marks: BTreeMap::new(),
+            folded: BTreeSet::new(),
             since_ms: now_ms(),
             sidebar: 48,
         }
@@ -123,6 +128,38 @@ impl Saved {
         true
     }
 
+    /// What an agent finished is seen by the one that started it, unless the user
+    /// talked to it. Returns whether this is new.
+    pub fn leave_to_starter(&mut self, key: &Key, item: &Item) -> bool {
+        let marks = self.marks.get(&name(key)).copied().unwrap_or_default();
+        let finished = item.finished_at_ms.unwrap_or(0);
+        let is_new = !marks.talked && finished > marks.seen_ms.max(self.since_ms);
+        if is_new {
+            self.mark(key, |marks| marks.seen_ms = finished);
+        }
+        is_new
+    }
+
+    /// Returns whether this is new.
+    pub fn talk(&mut self, key: &Key) -> bool {
+        let is_new = !self.marks.get(&name(key)).is_some_and(|it| it.talked);
+        if is_new {
+            self.mark(key, |marks| marks.talked = true);
+        }
+        is_new
+    }
+
+    pub fn is_folded(&self, key: &Key) -> bool {
+        self.folded.contains(&name(key))
+    }
+
+    pub fn set_folded(&mut self, key: &Key, folded: bool) {
+        match folded {
+            true => self.folded.insert(name(key)),
+            false => self.folded.remove(&name(key)),
+        };
+    }
+
     pub fn toggle_read(&mut self, key: &Key, item: &Item) {
         if !self.see(key, item) {
             self.mark(key, |marks| marks.unread = true);
@@ -177,11 +214,9 @@ impl Saved {
     /// Forgets the agents of a source that are gone.
     pub fn keep(&mut self, machine: &str, source: &str, lives: impl Fn(&str) -> bool) {
         let prefix = format!("{machine} {source} ");
-        self.marks
-            .retain(|name, _| match name.strip_prefix(&prefix) {
-                Some(id) => lives(id),
-                None => true,
-            });
+        let stays = |name: &String| name.strip_prefix(&prefix).is_none_or(&lives);
+        self.marks.retain(|name, _| stays(name));
+        self.folded.retain(stays);
     }
 }
 
@@ -235,6 +270,7 @@ mod tests {
             stays: false,
             process: None,
             unused: false,
+            started_by: None,
         };
         let old = item(Doing::Idle, 90, Some(90));
         assert!(!saved.status(&key, &old).unread);

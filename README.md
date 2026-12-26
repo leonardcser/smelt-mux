@@ -38,7 +38,7 @@ one of smelt or smelt-mux. After an update, start the app again.
 ## What is what
 
 - An **agent** is a smelt session, whoever started it. You see the ones in the
-  background too.
+  background too. One that another agent started hangs below it.
 - A **terminal** is a shell or a program such as a server. Type `smelt` in a
   shell, and its window is that of the agent until you leave smelt.
 - A **project** is a repository on a machine. It has **windows**, and each shows
@@ -101,6 +101,8 @@ In the list:
 | `dd`                        | End it, and its window                    |
 | `u`, `C-r`                  | Undo, redo                                |
 | `J`, `K`                    | Move it and its window down or up         |
+| `h`, `l`                    | Fold what it started, or unfold it        |
+| `zM`, `zR`                  | Fold all, unfold all                      |
 | `v`                         | Select several                            |
 | `n`, `N`                    | The next that needs you, the one before   |
 | `/`                         | Find                                      |
@@ -127,6 +129,26 @@ The mouse works everywhere.
 
 The agents of a project are in the order of its windows. Those without one come
 last, and get one when you move them.
+
+Agents that another agent started follow it as a tree, in the order they started
+and wherever they work. They move and go away with it:
+
+```text
+ smelt                                    main
+   ● release
+   ├─ ? windows-build                       2m
+   └─ ● docs
+   ● port-tests +24
+```
+
+`h` folds the tree below an agent, and `+24` says how many that hides. One that
+needs you shows even then. On an agent with nothing to fold, `h` goes to the one
+that started it. A click on the lines or on the number does the same.
+
+What such an agent finishes is news for the one that started it, so it does not
+call you. It does when it asks something, once you typed something else than an
+answer in it, or when the agent that started it is gone. If you end an agent that
+started others, `a` ends them all and `o` only that one.
 
 The parked and the stashed ones are at the end of the list. Their section opens
 when you move into it and closes when you leave. After the last one comes the

@@ -78,71 +78,125 @@ impl Row {
         matches!(self, Self::Agent(_) | Self::Space(_) | Self::Window(..))
     }
 
+    pub fn agent(&self) -> Option<&Key> {
+        match self {
+            Self::Agent(key) => Some(key),
+            _ => None,
+        }
+    }
+
     /// The first row of a project.
     pub fn is_head(&self) -> bool {
         matches!(self, Self::Group { .. } | Self::Space(_))
     }
 }
 
-/// The agents by project, in the order of `machines` and by their `rank` in it,
-/// and after them the ones that are out of the way.
-pub fn agents<'a, R: Ord>(
-    agents: impl Iterator<Item = (&'a Key, &'a Item)>,
+/// An agent to show in the list.
+pub struct Entry<'a, R> {
+    pub key: &'a Key,
+    pub item: &'a Item,
+    pub section: Option<Section>,
+    /// The agent it hangs below, which is in the same section.
+    pub parent: Option<&'a Key>,
+    pub rank: R,
+    /// Whether it hides the ones below it.
+    pub folded: bool,
+    /// Whether it shows even where it is folded away.
+    pub stands_out: bool,
+}
+
+/// How an agent hangs in the tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Twig {
+    /// The lines that lead to it.
+    pub gutter: String,
+    /// The agent in view that they come from.
+    pub parent: Option<Key>,
+    /// How many are folded away below it.
+    pub hidden: usize,
+    /// Whether one of those works.
+    pub works: bool,
+}
+
+/// The agents by project, in the order of `machines` and by their rank in it,
+/// and after them the ones that are out of the way. Those that another one
+/// started follow it, wherever they work.
+pub fn agents<R: Ord>(
+    entries: Vec<Entry<'_, R>>,
     machines: &[&str],
-    status: impl Fn(&Key, &Item) -> Status,
-    rank: impl Fn(&Key, &Item) -> R,
     is_open: impl Fn(Section) -> bool,
 ) -> Vec<Row> {
-    let mut sections: [BTreeMap<_, Vec<_>>; 3] = Default::default();
-    for (key, item) in agents {
-        let section = match Section::of(status(key, item)) {
-            None => 0,
-            Some(Section::Parked) => 1,
-            Some(Section::Stashed) => 2,
-        };
-        let machine = machines.iter().position(|name| *name == key.machine);
-        let project = (machine, item.project.as_str());
-        let agents = sections[section].entry(project).or_default();
-        agents.push((rank(key, item), key, item));
+    let mut below: BTreeMap<&Key, Vec<&Entry<'_, R>>> = BTreeMap::new();
+    for entry in &entries {
+        if let Some(parent) = entry.parent {
+            below.entry(parent).or_default().push(entry);
+        }
     }
-    let [front, parked, stashed] = sections;
-    let mut rows = groups(front);
-    for (section, projects) in [(Section::Parked, parked), (Section::Stashed, stashed)] {
-        if projects.is_empty() {
-            continue;
+    for entries in below.values_mut() {
+        entries.sort_by_key(|entry| (entry.item.created_at_ms, entry.key));
+    }
+    let mut rows = Vec::new();
+    for section in [None, Some(Section::Parked), Some(Section::Stashed)] {
+        let entries = entries.iter().filter(|entry| entry.section == section);
+        let entries: Vec<_> = entries.collect();
+        if let Some(section) = section.filter(|_| !entries.is_empty()) {
+            if !rows.is_empty() {
+                rows.push(Row::Blank);
+            }
+            rows.push(Row::Section(section, entries.len()));
         }
-        if !rows.is_empty() {
-            rows.push(Row::Blank);
-        }
-        let count = projects.values().map(Vec::len).sum();
-        rows.push(Row::Section(section, count));
-        if is_open(section) {
-            rows.extend(groups(projects));
+        if section.is_none_or(&is_open) {
+            groups(&entries, &below, machines, &mut rows);
         }
     }
     rows
 }
 
-type Projects<'a, R> = BTreeMap<(Option<usize>, &'a str), Vec<(R, &'a Key, &'a Item)>>;
-
-fn groups<R: Ord>(projects: Projects<'_, R>) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for ((_, project), mut agents) in projects {
-        agents.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-        // A linked worktree has a branch of its own.
-        let main = agents.iter().find(|(_, _, item)| item.worktree.is_empty());
-        rows.push(Row::Group {
-            machine: agents[0].1.machine.clone(),
-            project: project.to_owned(),
-            branch: main.map_or_else(String::new, |(_, _, item)| item.branch.clone()),
-        });
-        rows.extend(
-            agents
-                .into_iter()
-                .map(|(_, key, _)| Row::Agent(key.clone())),
-        );
+fn groups<R: Ord>(
+    entries: &[&Entry<'_, R>],
+    below: &BTreeMap<&Key, Vec<&Entry<'_, R>>>,
+    machines: &[&str],
+    rows: &mut Vec<Row>,
+) {
+    let mut projects: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for entry in entries.iter().filter(|entry| entry.parent.is_none()) {
+        let machine = &*entry.key.machine;
+        let place = machines.iter().position(|name| *name == machine);
+        let project = (place, machine, &*entry.item.project);
+        projects.entry(project).or_default().push(entry);
     }
-    rows
+    for ((_, machine, project), mut tops) in projects {
+        tops.sort_by(|a, b| (&a.rank, a.key).cmp(&(&b.rank, b.key)));
+        // A linked worktree has a branch of its own.
+        let main = entries.iter().find(|entry| {
+            (&*entry.key.machine, &*entry.item.project) == (machine, project)
+                && entry.item.worktree.is_empty()
+        });
+        rows.push(Row::Group {
+            machine: machine.to_owned(),
+            project: project.to_owned(),
+            branch: main.map_or_else(String::new, |entry| entry.item.branch.clone()),
+        });
+        for top in tops {
+            rows.push(Row::Agent(top.key.clone()));
+            hang(top, top.folded, below, rows);
+        }
+    }
+}
+
+/// Adds the agents below `entry`.
+fn hang<R>(
+    entry: &Entry<'_, R>,
+    folded: bool,
+    below: &BTreeMap<&Key, Vec<&Entry<'_, R>>>,
+    rows: &mut Vec<Row>,
+) {
+    for entry in below.get(entry.key).into_iter().flatten() {
+        if !folded || entry.stands_out {
+            rows.push(Row::Agent(entry.key.clone()));
+        }
+        hang(entry, folded || entry.folded, below, rows);
+    }
 }
 
 /// The open projects with their windows, in the order of `machines`.
@@ -189,6 +243,7 @@ mod tests {
                 stays: false,
                 process: None,
                 unused: false,
+                started_by: None,
             };
             (key, item)
         };
@@ -200,15 +255,20 @@ mod tests {
         ];
         let show = |is_open: bool| -> Vec<String> {
             let rows = agents(
-                known.iter().map(|(key, item)| (key, item)),
+                known
+                    .iter()
+                    .map(|(key, item)| Entry {
+                        key,
+                        item,
+                        section: (key.id == "stashed").then_some(Section::Stashed),
+                        parent: None,
+                        // The later ones come first.
+                        rank: std::cmp::Reverse(&key.id),
+                        folded: false,
+                        stands_out: false,
+                    })
+                    .collect(),
                 &["mac", "dev"],
-                |key, _| Status {
-                    unread: false,
-                    stashed: key.id == "stashed",
-                    parked: false,
-                },
-                // The later ones come first.
-                |key, _| std::cmp::Reverse(key.id.clone()),
                 |_| is_open,
             );
             let rows = rows.into_iter().map(|row| match row {

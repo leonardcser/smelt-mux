@@ -5,8 +5,9 @@ use crossterm::event::Event;
 use tokio::task::AbortHandle;
 
 use super::space::Key;
-use super::{App, Msg};
+use super::{App, Item, Msg};
 use crate::drops;
+use crate::source::State;
 
 /// Files on their way to the machine of the pane they were dropped on.
 pub struct Upload {
@@ -20,7 +21,13 @@ impl App {
     /// Types a key or pastes text, now or once the program is ready for it.
     pub fn type_into(&mut self, key: &Key, event: Event) {
         // It may have no reason to refuse any more.
-        self.refused.remove(&self.subject(key).clone());
+        let agent = self.subject(key).clone();
+        self.refused.remove(&agent);
+        // An answer to it is no talk.
+        let asks = |item: &Item| item.state == State::NeedsYou;
+        if self.starters.contains_key(&agent) && !self.items.get(&agent).is_some_and(asks) {
+            self.unsaved |= self.saved.talk(&agent);
+        }
         let waits = match self.views.get(key) {
             Some(view) => view.is_blank(),
             None => self.starting.contains_key(key),

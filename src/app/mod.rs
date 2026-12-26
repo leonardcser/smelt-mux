@@ -18,6 +18,7 @@ mod start;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tree;
 mod typing;
 mod usage;
 mod views;
@@ -48,7 +49,7 @@ use changes::Change;
 use finder::{Candidate, Finder, Place};
 use keys::{Checkout, Job, Keymap, Stroke};
 use question::Question;
-use rows::{Row, Section, Tab};
+use rows::{Entry, Row, Section, Tab, Twig};
 use space::{Key, Pane, Space};
 use start::{Beginning, Launch, Spot};
 use state::{Marked, Saved};
@@ -177,6 +178,8 @@ pub enum Hit {
     /// The sidebar, where it has no row to click.
     Sidebar,
     Row(usize),
+    /// Folds or unfolds what is below an agent.
+    Fold(Key),
     Found(usize),
     Window(usize),
     Pane(Key),
@@ -268,6 +271,10 @@ pub struct App {
     refused: HashMap<Key, String>,
     /// The terminals that show agents, by agent.
     homes: BTreeMap<Key, Key>,
+    /// The agents that started others, by the one they started.
+    starters: BTreeMap<Key, Key>,
+    /// How the agents in the list hang together.
+    twigs: BTreeMap<Key, Twig>,
     /// Agents that ended here, which their source has yet to tell.
     leaving: HashMap<Key, Instant>,
     /// Why some cannot show.
@@ -371,6 +378,8 @@ impl App {
             closed: None,
             refused: HashMap::new(),
             homes: BTreeMap::new(),
+            starters: BTreeMap::new(),
+            twigs: BTreeMap::new(),
             leaving: HashMap::new(),
             failed: HashMap::new(),
             done: Vec::new(),
@@ -618,6 +627,7 @@ impl App {
         }
         self.adopt(machine, feed);
         self.link();
+        self.find_starters();
         self.name_panes();
         self.refresh();
     }
@@ -801,18 +811,34 @@ impl App {
         self.items.get(key).is_some_and(|item| item.stays)
     }
 
-    /// The rows of the list, with the sections that are open.
-    fn list_rows(&self, is_open: impl Fn(Section) -> bool) -> Vec<Row> {
-        let machines = self.machine_names();
+    /// The rows of the list, with the sections that are open. `kept` show even
+    /// where they are folded away.
+    fn list_rows(&self, is_open: impl Fn(Section) -> bool, kept: &[Key]) -> Vec<Row> {
         match self.tab {
-            Tab::Agents => {
-                let status = |key: &Key, item: &Item| self.saved.status(key, item);
-                let rank = |key: &Key, item: &Item| self.rank(key, item);
-                rows::agents(self.agents(), &machines, status, rank, is_open)
-            }
-            Tab::Projects => rows::spaces(&self.saved.spaces, &machines),
+            Tab::Agents => self.agent_rows(is_open, kept),
+            Tab::Projects => rows::spaces(&self.saved.spaces, &self.machine_names()),
             Tab::Usage => Vec::new(),
         }
+    }
+
+    fn agent_rows(&self, is_open: impl Fn(Section) -> bool, kept: &[Key]) -> Vec<Row> {
+        let entries = self.agents().map(|(key, item)| Entry {
+            key,
+            item,
+            section: self.section(key, item),
+            parent: self.parent(key),
+            rank: self.rank(key, item),
+            folded: self.saved.is_folded(key),
+            stands_out: self.stands_out(key, item) || kept.contains(key),
+        });
+        rows::agents(entries.collect(), &self.machine_names(), is_open)
+    }
+
+    /// The selected agents, which stay in view.
+    fn kept(&self) -> Vec<Key> {
+        let rows = self.rows.iter().enumerate();
+        let rows = rows.filter(|(at, _)| self.is_selected(*at));
+        rows.filter_map(|(_, row)| row.agent().cloned()).collect()
     }
 
     /// Orders the agents of a project like the panes that show them. Those without
@@ -827,20 +853,26 @@ impl App {
 
     /// The rows that the cursor can go to, also in the closed sections.
     fn stops(&self) -> Vec<Row> {
-        let mut rows = self.list_rows(|_| true);
+        let mut rows = self.list_rows(|_| true, &self.kept());
         rows.retain(Row::is_selectable);
         rows
     }
 
     fn section_of(&self, row: &Row) -> Option<Section> {
         let Row::Agent(key) = row else { return None };
-        Section::of(self.saved.status(key, self.items.get(key)?))
+        self.section(key, self.items.get(key)?)
     }
 
     /// Puts the cursor on a row, and opens only the section it is in.
     fn rest_on(&mut self, row: Option<&Row>) {
         self.section = row.and_then(|row| self.section_of(row));
-        self.rows = self.list_rows(|section| Some(section) == self.section);
+        let mut kept = match self.anchor {
+            Some(_) => self.kept(),
+            None => Vec::new(),
+        };
+        kept.extend(row.and_then(Row::agent).cloned());
+        self.rows = self.list_rows(|section| Some(section) == self.section, &kept);
+        self.twigs = self.twigs(&self.rows);
         let at = self.rows.iter().position(|it| Some(it) == row);
         self.cursor = at.unwrap_or(0);
     }
@@ -853,7 +885,7 @@ impl App {
         if kept.is_none() {
             self.typing = false;
             self.anchor = None;
-            self.rows = self.list_rows(|section| Some(section) == self.section);
+            self.rows = self.list_rows(|section| Some(section) == self.section, &[]);
         }
         let row = kept.or_else(|| self.nearest_row());
         self.rest_on(row.as_ref().or(stops.first()));
@@ -896,8 +928,11 @@ impl App {
                 item.zip(space)
                     .is_some_and(|((key, item), space)| space.is(&key.machine, &item.project))
             };
+            let agent = self.subject(&front);
             let row = keys.iter().position(is_front);
-            if let Some(at) = row.or_else(|| keys.iter().position(is_near)) {
+            if tab == Tab::Agents && self.agents().any(|(key, _)| key == agent) {
+                self.rest_on(Some(&Row::Agent(agent.clone())));
+            } else if let Some(at) = row.or_else(|| keys.iter().position(is_near)) {
                 self.rest_on(Some(&stops[at]));
             }
         }
@@ -1232,7 +1267,7 @@ impl App {
             None => String::new(),
         };
         let agents = self.agents().map(|(key, item)| {
-            let status = self.saved.status(key, item);
+            let status = self.status(key, item);
             let label = item.label();
             Candidate {
                 text: format!("{}{}  {label}", prefix(&key.machine), item.project),
@@ -1424,7 +1459,7 @@ impl App {
             }
             Screen::Front => {
                 let calls = self.agents();
-                let calls = calls.filter(|(key, item)| self.saved.status(key, item).calls());
+                let calls = calls.filter(|(key, item)| self.status(key, item).calls());
                 let calls = calls.map(|(key, _)| self.home(key).clone());
                 let windows = self.space().into_iter().flat_map(|space| {
                     let count = space.windows.len();

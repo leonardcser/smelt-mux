@@ -114,7 +114,7 @@ impl App {
         if let Some(popup) = &self.popup {
             popup.terminal.paste(text);
         } else if self.question.is_some() {
-            self.answer_question(false);
+            self.answer_question("");
         } else if let Some(prompt) = &mut self.prompt {
             prompt.text.push_str(text.trim());
         } else if let Some(finder) = &mut self.finder {
@@ -134,7 +134,11 @@ impl App {
                 self.popup = None;
             }
         } else if self.question.is_some() {
-            self.answer_question(key.code == KeyCode::Char('y'));
+            let answer = match key.code {
+                KeyCode::Char(c) => c.to_string(),
+                _ => String::new(),
+            };
+            self.answer_question(&answer);
         } else if self.help {
             self.help = false;
         } else if self.prompt.is_some() {
@@ -278,6 +282,8 @@ impl App {
             | Command::NextCall(_)
             | Command::SelectMany
             | Command::Shift(_)
+            | Command::Fold(_)
+            | Command::FoldAll(_)
             | Command::SwitchView(_) => {}
             _ => return false,
         }
@@ -491,6 +497,9 @@ impl App {
             Command::MoveGroup(forward) => self.step_group(*forward),
             Command::SwitchView(forward) => self.show_list(self.tab.next(*forward)),
             Command::Shift(down) => self.move_rows(*down),
+            Command::Fold(true) => self.fold(),
+            Command::Fold(false) => self.unfold(),
+            Command::FoldAll(folded) => self.fold_all(*folded),
             Command::Open => self.open_row(),
             Command::Type => {
                 self.typing = self.tab != Tab::Usage && self.target().is_some();
@@ -561,7 +570,7 @@ impl App {
 
     /// Goes to the first row of the next project, or of the one before.
     fn step_group(&mut self, forward: bool) {
-        let rows = self.list_rows(|_| true);
+        let rows = self.list_rows(|_| true, &self.kept());
         let selected = self.rows.get(self.cursor);
         let from = rows.iter().position(|row| Some(row) == selected);
         let from = from.unwrap_or(0);
@@ -646,23 +655,14 @@ impl App {
         }
         let from = self.target();
         let from = from.as_ref().map(|key| self.subject(key));
-        let machines = self.machine_names();
-        let status = |key: &Key, item: &_| self.saved.status(key, item);
-        let rank = |key: &Key, item: &_| self.rank(key, item);
-        let rows = super::rows::agents(self.agents(), &machines, status, rank, |_| true);
-        let mut keys: Vec<Key> = rows
-            .into_iter()
-            .filter_map(|row| match row {
-                Row::Agent(key) => Some(key),
-                _ => None,
-            })
-            .collect();
+        let rows = self.agent_rows(|_| true, from.map_or(&[], std::slice::from_ref));
+        let mut keys: Vec<_> = rows.iter().filter_map(Row::agent).cloned().collect();
         if !forward {
             keys.reverse();
         }
         let at = keys.iter().position(|key| Some(key) == from);
         keys.rotate_left(at.map_or(0, |at| at + 1));
-        let calls = |key: &&Key| status(key, &self.items[*key]).calls();
+        let calls = |key: &&Key| self.status(key, &self.items[*key]).calls();
         let Some(next) = keys.iter().find(calls).cloned() else {
             self.message = Some("no agent needs you".into());
             return;
@@ -908,7 +908,7 @@ impl App {
             return;
         }
         if matches!(event.kind, MouseEventKind::Down(_)) {
-            self.answer_question(false);
+            self.answer_question("");
         }
         let up = matches!(event.kind, MouseEventKind::Up(_));
         if let Some(held) = self.pointer.held.clone() {
@@ -934,7 +934,9 @@ impl App {
                 }
             }
             Hit::Pane(key) => self.pane_mouse(key, event),
-            Hit::Sidebar | Hit::Row(_) | Hit::Found(_) if wheel != 0 => self.step(wheel, false),
+            Hit::Sidebar | Hit::Row(_) | Hit::Fold(_) | Hit::Found(_) if wheel != 0 => {
+                self.step(wheel, false)
+            }
             _ if !pressed => {}
             Hit::Day(_) | Hit::Time(_) => {}
             Hit::Tab(tab) => self.show_list(tab),
@@ -953,6 +955,10 @@ impl App {
                     finder.cursor = row;
                     self.accept();
                 }
+            }
+            Hit::Fold(key) => {
+                let folded = self.saved.is_folded(&key);
+                self.set_folded(&key, !folded);
             }
             Hit::Row(row) => {
                 let again = row == self.cursor && !self.typing;

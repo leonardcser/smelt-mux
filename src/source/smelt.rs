@@ -233,6 +233,7 @@ fn item(status: &PublicStatus) -> Item {
         background: report.running_procs > 0,
         stays: false,
         process: report.window,
+        started_by: session.started_by.clone(),
         unused: activity.history_count == 0 && activity.queued == 0 && activity.turn.is_none(),
     }
 }
@@ -259,6 +260,7 @@ mod tests {
             stays: false,
             process: None,
             unused: false,
+            started_by: None,
         };
         let start = Instant::now();
         let mut running = Running::default();
