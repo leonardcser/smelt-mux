@@ -2,20 +2,23 @@
 
 use super::rows::Row;
 use super::space::Key;
-use super::state::{Marked, Saved};
+use super::state::{Mark, Marked, Saved};
 use super::{App, Item};
+use crate::source::State;
 
 /// Something to undo or to do again.
 pub enum Change {
     /// What the user thought of some agents before.
     Marks(Marked),
-    /// Where something worked that was stopped.
-    Stopped(Key, String),
+    /// What was stopped, as it was.
+    Stopped(Key, Box<Item>),
 }
 
 impl App {
-    /// Changes what the user thinks of the selected agents.
-    pub fn mark(&mut self, change: impl Fn(&mut Saved, &Key, &Item)) {
+    /// Gives the selected agents a mark, or takes it away once all have it. The
+    /// cursor stays where it is when they go out of the way, and goes along when
+    /// they come back.
+    pub fn toggle(&mut self, mark: Mark) {
         let current = self.rows.get(self.cursor).cloned();
         let end = self.anchor.unwrap_or(self.cursor).max(self.cursor);
         let (above, below) = self.rows.split_at((end + 1).min(self.rows.len()));
@@ -23,27 +26,34 @@ impl App {
         let above = above.filter(|(at, _)| !self.is_selected(*at));
         let mut others = below.iter().chain(above.map(|(_, row)| row));
         let rows = self.selected_rows();
-        let keys: Vec<_> = rows.iter().filter_map(Row::agent).cloned().collect();
+        let agents = rows.iter().filter_map(Row::agent);
+        let agents = agents.filter_map(|key| Some((key, self.item(key)?)));
+        let agents: Vec<_> = agents.filter(|(_, item)| mark.suits(item)).collect();
+        let has = |(key, item): &(&Key, &Item)| self.saved.status(key, item).has(mark);
+        let on = !agents.iter().all(has);
+        let keys: Vec<_> = agents.into_iter().map(|(key, _)| key.clone()).collect();
         // Those that the marked ones started go along with them.
         let goes_along = |row: &&Row| row.agent().is_some_and(|key| self.is_below(key, &keys));
         let next = others.find(|row| row.is_selectable() && !goes_along(row));
         let next = next.cloned();
-        self.mark_all(keys, change);
+        let first = keys.first().cloned().map(Row::Agent);
+        self.mark_all(keys, |saved, key, item| saved.set(key, item, mark, on));
         self.anchor = None;
-        // The cursor stays in its section when the agent leaves it.
-        if current.is_some_and(|row| self.section_of(&row) != self.section)
-            && let Some(next) = next
-        {
+        let moved = current.is_some_and(|row| self.section_of(&row) != self.section);
+        if let Some(next) = next.filter(|_| on && moved) {
             self.select(&next);
         }
         self.refresh();
+        if let Some(first) = first.filter(|_| !on && mark != Mark::Read) {
+            self.select(&first);
+        }
     }
 
     pub fn mark_all(&mut self, keys: Vec<Key>, change: impl Fn(&mut Saved, &Key, &Item)) {
         let before = self.saved.marked(&keys);
         for key in &keys {
-            if let Some(item) = self.items.get(key) {
-                change(&mut self.saved, key, item);
+            if let Some(item) = self.item(key).cloned() {
+                change(&mut self.saved, key, &item);
             }
         }
         if self.saved.marked(&keys) != before {
@@ -56,7 +66,20 @@ impl App {
     pub fn undo(&mut self) {
         match self.done.pop() {
             None => self.message = Some("nothing to undo".into()),
-            Some(Change::Stopped(key, cwd)) => self.revive(&key, cwd),
+            Some(Change::Stopped(key, item)) => {
+                let cwd = item.cwd.clone();
+                if self.is_agent(&key) {
+                    let item = Item {
+                        state: State::Idle,
+                        background: false,
+                        process: None,
+                        ..*item
+                    };
+                    self.expected.insert(key.clone(), item);
+                }
+                self.revive(&key, cwd);
+                self.refresh();
+            }
             Some(Change::Marks(before)) => {
                 let after = self.put_back(before);
                 self.undone.push(after);
@@ -165,10 +188,13 @@ impl App {
             }
         }
         let homes: Vec<_> = group.iter().map(|key| self.home(key).clone()).collect();
-        let project = self.items.get(&group[0]).map(|item| &item.project);
+        let project = self.item(&group[0]).map(|item| item.project.clone());
         let mut spaces = self.saved.spaces.iter_mut();
-        let space = spaces
-            .find(|space| project.is_some_and(|project| space.is(&group[0].machine, project)));
+        let space = spaces.find(|space| {
+            project
+                .as_ref()
+                .is_some_and(|project| space.is(&group[0].machine, project))
+        });
         if let Some(space) = space {
             space.arrange(&homes);
             self.unsaved = true;

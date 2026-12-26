@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use super::keys::Checkout;
 use super::space::{Direction, Key, Pane, Space};
+use super::state::now_ms;
 use super::{App, Msg};
 use crate::places;
-use crate::source::{Kind, New, Size};
+use crate::source::{Item, Kind, New, Size, State};
 
 /// Starts the ID of one that has none yet.
 const STARTING: &str = "starting-";
@@ -90,8 +91,10 @@ impl App {
         };
         let Some(feed) = self.feed(key) else { return };
         let (source, there) = (Arc::clone(&feed.source), station.machine.clone());
+        let name = source.unnamed().to_owned();
         let (tell, events) = (self.tell.clone(), Box::new(self.events()));
         self.starting.insert(key.clone(), beginning.clone());
+        self.expect(key, &beginning.cwd, beginning.checkout, name);
         let named = key.clone();
         let key = key.clone();
         let Beginning {
@@ -114,6 +117,49 @@ impl App {
             });
         };
         self.launches.insert(named, Box::new(launch));
+    }
+
+    /// Puts an agent that comes in the list, like its source will tell of it.
+    pub fn expect(&mut self, key: &Key, cwd: &str, checkout: Checkout, name: String) {
+        if !self.is_agent(key) || self.items.contains_key(key) {
+            return;
+        }
+        let mut spaces = self.saved.spaces.iter();
+        let space = spaces.find(|space| space.position(key).is_some());
+        let project = match space {
+            Some(space) => space.project.clone(),
+            None => self.guess_project(&key.machine, cwd),
+        };
+        let there = self
+            .items
+            .iter()
+            .filter(|(it, _)| it.machine == key.machine);
+        let mut there = there.map(|(_, item)| item);
+        let other = match checkout {
+            Checkout::Selected => there.find(|item| item.cwd == cwd),
+            Checkout::Main => there.find(|it| it.project == project && it.worktree.is_empty()),
+        };
+        let of_other = |value: fn(&Item) -> &String| other.map(value).cloned().unwrap_or_default();
+        let now = now_ms();
+        let item = Item {
+            id: key.id.clone(),
+            name,
+            project,
+            cwd: cwd.to_owned(),
+            branch: of_other(|item| &item.branch),
+            worktree: of_other(|item| &item.worktree),
+            state: State::Idle,
+            since_ms: now,
+            created_at_ms: now,
+            finished_at_ms: None,
+            watched: false,
+            background: false,
+            stays: false,
+            process: None,
+            unused: true,
+            started_by: None,
+        };
+        self.expected.insert(key.clone(), item);
     }
 
     /// How long it takes already to start one that shows nothing until then.
@@ -193,6 +239,9 @@ impl App {
     /// It has an ID and a directory now, or failed to start.
     pub fn started(&mut self, key: &Key, result: Result<(New, String), String>) {
         let beginning = self.starting.remove(key);
+        if result.is_err() {
+            self.expected.remove(key);
+        }
         let is_open = self.panes().any(|pane| pane.key == *key);
         match result {
             // What was typed there is worth another try.

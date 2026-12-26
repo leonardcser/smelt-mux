@@ -1,7 +1,8 @@
 //! What shows an agent. It is a pane of its own, or the terminal that someone
 //! typed `smelt` in. Such a terminal and its agent are one thing.
 
-use super::space::Key;
+use super::keys::Checkout;
+use super::space::{Key, Pane};
 use super::{App, Space, Station};
 use crate::source::Kind;
 
@@ -85,6 +86,10 @@ impl App {
             }
             if !self.items.contains_key(new) {
                 self.fresh.insert(new.clone());
+                let pane = self.panes().find(|pane| pane.key == *new);
+                if let Some(Pane { cwd, name, .. }) = pane.cloned() {
+                    self.expect(new, &cwd, Checkout::Selected, name);
+                }
             }
             // It may be one of another project.
             self.guessed.insert(new.clone());
@@ -92,11 +97,8 @@ impl App {
         }
         // Nobody misses a session in which nothing was said. The dialog that led
         // away from it may still be open there.
-        if self.items.get(old).is_some_and(|item| item.unused)
-            && let Some(feed) = self.feed(old)
-        {
-            let (source, id) = (feed.source.clone(), old.id.clone());
-            tokio::spawn(async move { source.stop(&id, true).await });
+        if self.items.get(old).is_some_and(|item| item.unused) {
+            self.stop(old, true);
         }
         self.refresh();
     }

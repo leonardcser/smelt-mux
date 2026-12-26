@@ -47,7 +47,7 @@ impl App {
         keys.dedup();
         let (mut works, mut refused, mut terminals) = (0, None, 0);
         for key in &keys {
-            let Some(item) = self.items.get(key) else {
+            let Some(item) = self.item(key) else {
                 continue;
             };
             if self.is_agent(key) {
@@ -118,7 +118,7 @@ impl App {
     }
 
     pub fn name(&self, key: &Key) -> String {
-        let item = self.items.get(key);
+        let item = self.item(key);
         item.map_or_else(|| "it".into(), |item| item.label())
     }
 }

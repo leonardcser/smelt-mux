@@ -501,12 +501,8 @@ fn a_directory_shows_what_is_open_there_and_waits_for_its_machine() {
 #[test]
 fn the_cursor_opens_the_section_it_moves_into_and_loops() {
     let mut app = app();
-    for id in ["a3", "a4"] {
-        let agent = key(&app, AGENT, id);
-        app.saved.toggle_stash(&agent);
-    }
     app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4"]));
-    app.command(&Command::First);
+    press(&mut app, "jjvjsgg");
     assert_eq!(list(&app), ">a1 a2 stashed");
     app.command(&Command::Move(-1));
     assert_eq!(list(&app), "a1 a2 stashed a3 >a4");
@@ -515,11 +511,16 @@ fn the_cursor_opens_the_section_it_moves_into_and_loops() {
     app.command(&Command::Move(2));
     assert_eq!(list(&app), "a1 a2 stashed >a3 a4");
     app.command(&Command::Stash);
-    assert_eq!(list(&app), "a1 a2 a3 stashed >a4");
+    assert_eq!(list(&app), "a1 a2 >a3 stashed");
+    app.command(&Command::Move(1));
     app.command(&Command::Stash);
+    assert_eq!(list(&app), "a1 a2 a3 >a4");
+    app.command(&Command::Stash);
+    assert_eq!(list(&app), "a1 a2 >a3 stashed");
+    press(&mut app, "s");
+    assert_eq!(list(&app), "a1 >a2 stashed");
+    press(&mut app, "jvjs");
     assert_eq!(list(&app), "a1 a2 >a3 a4");
-    app.command(&Command::Stash);
-    assert_eq!(list(&app), "a1 a2 >a4 stashed");
 }
 
 #[test]
@@ -589,7 +590,6 @@ fn a_checkout_has_one_terminal() {
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "a2")));
 }
 
-/// Shows a program that ends with `code`, until it did.
 #[test]
 fn the_tabs_stay_with_what_is_selected() {
     let mut app = app();
@@ -631,6 +631,7 @@ fn the_tabs_stay_with_what_is_selected() {
     assert_eq!(tab(&mut app), last);
 }
 
+/// Shows a program that ends with `code`, until it did.
 async fn show_ending(app: &mut App, key: &Key, code: i32) {
     let command = smelt_pty::Command {
         program: "sh".into(),
@@ -700,6 +701,51 @@ fn a_click_beside_the_rows_of_the_sidebar_stops_typing() {
     };
     app.input(&mut Surface::default(), Event::Mouse(click));
     assert!(!app.typing);
+}
+
+#[tokio::test]
+async fn the_list_shows_what_the_user_did_before_a_source_tells() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2"]));
+    let agents = ["a1", "a2"].map(|id| key(&app, AGENT, id));
+    let here = app.stations[0].machine.name.clone();
+    let start = |app: &mut App| {
+        let place = ("/a1".into(), Checkout::Selected);
+        app.start(Kind::Agent, &here, place, Spot::Own);
+        app.show_list(Tab::Agents);
+    };
+    start(&mut app);
+    assert_eq!(list(&app), ">a9 a1 a2");
+    app.learn(0, AGENT, items(&["a1", "a2"]));
+    let new = key(&app, AGENT, "a9");
+    app.started(&new, Err("no".into()));
+    assert_eq!(list(&app), ">a1 a2");
+
+    app.close_pane(&new);
+    start(&mut app);
+    app.started(&new, Ok((new_one("a9"), "/a1".into())));
+    assert_eq!(list(&app), ">a9 a1 a2");
+    app.learn(0, AGENT, items(&["a1", "a2", "a9"]));
+    assert_eq!(list(&app), ">a9 a1 a2");
+
+    // Its program ends, which its source does not know for a while.
+    app.open(&agents[0]);
+    show_ending(&mut app, &agents[0], 0).await;
+    app.show_list(Tab::Agents);
+    app.learn(0, AGENT, items(&["a1", "a2", "a9"]));
+    assert_eq!(list(&app), ">a9 a2");
+    app.learn(0, AGENT, items(&["a2", "a9"]));
+
+    // One that comes back is there before it is told that it was gone.
+    press(&mut app, "Gdd");
+    assert_eq!(list(&app), ">a9");
+    press(&mut app, "u");
+    assert_eq!(list(&app), ">a9 a2");
+    app.learn(0, AGENT, items(&["a9"]));
+    assert_eq!(list(&app), ">a9 a2");
+    app.revived(&agents[1], Ok("a2".into()));
+    app.learn(0, AGENT, items(&["a2", "a9"]));
+    assert_eq!(list(&app), ">a9 a2");
 }
 
 /// Agents of one project, each with the one that started it and whether it needs

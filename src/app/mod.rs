@@ -253,6 +253,9 @@ pub struct App {
 
     /// Started here, and not told by their source yet.
     fresh: HashSet<Key>,
+    /// What the source of agents that come will likely tell. They are in the list
+    /// from the start.
+    expected: BTreeMap<Key, Item>,
     /// They have a place already, and do not run yet.
     starting: HashMap<Key, Beginning>,
     /// They failed to start, and still have their place.
@@ -352,12 +355,12 @@ impl App {
             cursor: 0,
             top: 0,
             anchor: None,
-            sidebar: Split::new(Axis::Horizontal, sidebar),
-            section: None,
-            moved: Instant::now(),
             at: None,
             left: HashMap::new(),
             landed: None,
+            sidebar: Split::new(Axis::Horizontal, sidebar),
+            section: None,
+            moved: Instant::now(),
             typing: false,
             finder: None,
             prompt: None,
@@ -375,6 +378,7 @@ impl App {
             pointer: input::Pointer::default(),
             hold: input::Hold::default(),
             fresh: HashSet::new(),
+            expected: BTreeMap::new(),
             starting: HashMap::new(),
             unstarted: HashMap::new(),
             stay: None,
@@ -422,10 +426,23 @@ impl App {
         self.kind(key) == Some(Kind::Agent)
     }
 
-    /// The agents that run, without those the user stops.
+    /// What is known of something that runs, or that will soon.
+    fn item(&self, key: &Key) -> Option<&Item> {
+        self.items.get(key).or_else(|| self.expected.get(key))
+    }
+
+    /// The agents that run or will soon, without those that end.
     fn agents(&self) -> impl Iterator<Item = (&Key, &Item)> {
-        let agents = self.items.iter();
-        agents.filter(|(key, _)| self.is_agent(key) && !self.stopping.contains_key(key))
+        let mut expected = self.expected.iter();
+        let expected =
+            std::iter::from_fn(move || expected.find(|(key, _)| !self.items.contains_key(key)));
+        let agents = self.items.iter().chain(expected);
+        agents.filter(|(key, _)| self.is_agent(key) && !self.ends(key))
+    }
+
+    /// Whether it is about to be gone, whatever its source still tells.
+    fn ends(&self, key: &Key) -> bool {
+        self.stopping.contains_key(key) || self.leaving.contains_key(key)
     }
 
     /// The machines that run other builds than this one, which may not understand
@@ -514,7 +531,7 @@ impl App {
 
     /// Where an agent or a terminal works.
     fn cwd(&self, key: &Key) -> Option<&str> {
-        if let Some(item) = self.items.get(self.subject(key)) {
+        if let Some(item) = self.item(self.subject(key)) {
             return Some(&item.cwd);
         }
         Some(&self.panes().find(|pane| pane.key == *key)?.cwd)
@@ -613,11 +630,19 @@ impl App {
             self.leaving.remove(&key);
             self.refused.remove(&key);
             // One that went while nobody watched can come back.
-            if was == Link::Up {
+            if was == Link::Up && !self.reviving.contains(&key) {
                 self.drop_pane(&key);
             }
         }
         self.fresh.retain(|key| !told.contains_key(key));
+        let reviving = &self.reviving;
+        let starting = &self.starting;
+        self.expected.retain(|key, _| {
+            // What the source tells of one that comes back may be from before.
+            let comes = reviving.contains(key) || starting.contains_key(key);
+            // The first that it tells has all that run.
+            comes || !told.contains_key(key) && (was == Link::Up || !is_ours(key))
+        });
         for (key, item) in &told {
             if let Some(before) = self.items.get(key) {
                 self.unsaved |= self.saved.stay_parked(key, before, item);
@@ -629,7 +654,8 @@ impl App {
         let panes: HashSet<_> = self.panes().map(|pane| pane.key.clone()).collect();
         self.saved.keep(&name, source, |id| {
             let is = |key: &Key| is_ours(key) && key.id == id;
-            told.keys().any(is) || panes.iter().any(is)
+            let mut known = told.keys().chain(&panes).chain(self.expected.keys());
+            known.any(is)
         });
         self.items.extend(told);
         let guessed: Vec<_> = self.guessed.iter().cloned().collect();
@@ -695,7 +721,7 @@ impl App {
 
     /// Adds a window with `key` to its project, and returns where that is.
     fn add_window(&mut self, key: &Key) -> Option<usize> {
-        let item = self.items.get(key)?;
+        let item = self.item(key)?;
         let pane = Pane {
             key: key.clone(),
             cwd: item.cwd.clone(),
@@ -737,6 +763,11 @@ impl App {
         if let Some(window) = self.stopping.remove(old) {
             self.stopping.insert(new.clone(), window);
         }
+        if let Some(item) = self.expected.remove(old)
+            && !self.items.contains_key(new)
+        {
+            self.expected.insert(new.clone(), item);
+        }
         self.unsaved = true;
     }
 
@@ -744,21 +775,27 @@ impl App {
         self.reviving.remove(key);
         let id = match result {
             Ok(id) => id,
-            Err(error) if self.panes().any(|pane| pane.key == *key) => {
-                self.failed.insert(key.clone(), error);
-                return;
-            }
             Err(error) => {
-                self.message = Some(error);
+                self.expected.remove(key);
+                self.stopping.remove(key);
+                if self.window_of(key).is_some() {
+                    self.failed.insert(key.clone(), error);
+                } else {
+                    self.message = Some(error);
+                }
+                self.refresh();
                 return;
             }
         };
         let new = Key { id, ..key.clone() };
         self.rename(key, &new);
         self.views.remove(key);
-        self.stopping.remove(&new);
         if !self.items.contains_key(&new) {
-            self.fresh.insert(new);
+            self.fresh.insert(new.clone());
+        }
+        // The user ended it before it was back.
+        if self.stopping.contains_key(&new) {
+            self.stop(&new, false);
         }
         self.refresh();
     }
@@ -780,6 +817,7 @@ impl App {
         self.failed.remove(key);
         self.unstarted.remove(key);
         self.guessed.remove(key);
+        self.expected.remove(key);
         self.saved.close_panes(|pane| pane == key);
         self.unsaved = true;
         if self.saved.spaces.is_empty() && self.screen == Screen::Front {
@@ -789,22 +827,23 @@ impl App {
 
     /// Closes the panes of what ended by itself, before its source tells.
     fn drop_ended(&mut self) {
+        let left = self.leaving.len();
         self.leaving.retain(|_, since| since.elapsed() < LEAVE);
+        let runs_on = self.leaving.len() < left;
         let ended = self.views.ended();
         let done = ended.filter(|(key, exit)| self.is_done(key, exit));
         let done: Vec<_> = done.map(|(key, _)| key.clone()).collect();
         for key in &done {
-            match self.kind(key) {
-                Some(Kind::Terminal) => {
-                    self.stopping.insert(key.clone(), None);
-                }
-                _ => {
-                    self.leaving.insert(key.clone(), Instant::now());
-                }
+            if self.kind(key) == Some(Kind::Terminal) {
+                self.stopping.insert(key.clone(), None);
+            }
+            let agent = self.subject(key).clone();
+            if self.is_agent(&agent) {
+                self.leaving.insert(agent, Instant::now());
             }
             self.drop_pane(key);
         }
-        if !done.is_empty() {
+        if !done.is_empty() || runs_on {
             self.refresh();
         }
     }
@@ -871,7 +910,7 @@ impl App {
 
     fn section_of(&self, row: &Row) -> Option<Section> {
         let Row::Agent(key) = row else { return None };
-        self.section(key, self.items.get(key)?)
+        self.section(key, self.item(key)?)
     }
 
     /// Puts the cursor on a row, and opens only the section it is in.
@@ -1077,7 +1116,7 @@ impl App {
             let home = self.home(&agent).clone();
             if self.items.contains_key(&agent) || self.fresh.contains(&agent) {
                 self.stop(&agent, now);
-            } else if self.starting.contains_key(&home) {
+            } else if self.starting.contains_key(&home) || self.reviving.contains(&home) {
                 // It stops once it has started.
                 self.stopping.insert(home.clone(), self.window_of(&home));
             } else {
@@ -1104,8 +1143,9 @@ impl App {
         self.stopping.insert(home.clone(), window);
         self.stopping.insert(key.clone(), window);
         self.refused.remove(&key);
-        if let Some(item) = self.items.get(&key) {
-            let stopped = Change::Stopped(key.clone(), item.cwd.clone());
+        // Nothing is left of one in which nothing was said.
+        if let Some(item) = self.item(&key).filter(|item| !item.unused) {
+            let stopped = Change::Stopped(key.clone(), Box::new(item.clone()));
             self.done.push(stopped);
             self.undone.clear();
         }
@@ -1145,6 +1185,7 @@ impl App {
         let Some(feed) = self.feed(key) else { return };
         let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
         self.reviving.insert(key.clone());
+        self.stopping.remove(&key);
         tokio::spawn(async move {
             let result = source.revive(&key.id, &cwd).await;
             let _ = tell.send(Msg::Revived(key, result));
@@ -1445,8 +1486,7 @@ impl App {
         let shows = |key: &Key| {
             let runs = self.items.get(key).is_some_and(|item| !item.has_ended());
             let feed = self.feed(key).filter(|feed| feed.link == Link::Up);
-            let ends = self.stopping.contains_key(key) || self.leaving.contains_key(key);
-            runs && feed.is_some() && !self.failed.contains_key(key) && !ends
+            runs && feed.is_some() && !self.failed.contains_key(key) && !self.ends(key)
         };
         keys.into_iter().filter(shows).collect()
     }
@@ -1483,9 +1523,11 @@ impl App {
                 }
             }
         } else if !self.reviving.contains(key) && !self.starting.contains_key(key) {
-            let cwd = self.panes().find(|pane| pane.key == *key);
-            if let Some(cwd) = cwd.map(|pane| pane.cwd.clone()) {
+            let pane = self.panes().find(|pane| pane.key == *key).cloned();
+            if let Some(Pane { cwd, name, .. }) = pane {
+                self.expect(key, &cwd, Checkout::Selected, name);
                 self.revive(key, cwd);
+                self.refresh();
             }
         }
     }

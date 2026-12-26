@@ -59,7 +59,35 @@ pub struct Status {
     pub parked: bool,
 }
 
+/// What the user can give an agent, or take from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Read,
+    /// Out of the way.
+    Stashed,
+    /// Out of the way until it is done.
+    Parked,
+}
+
+impl Mark {
+    pub fn suits(self, item: &Item) -> bool {
+        match self {
+            Self::Read => !item.state.is_under_way(),
+            Self::Stashed => true,
+            Self::Parked => item.state.is_under_way(),
+        }
+    }
+}
+
 impl Status {
+    pub fn has(self, mark: Mark) -> bool {
+        match mark {
+            Mark::Read => !self.unread,
+            Mark::Stashed => self.stashed,
+            Mark::Parked => self.parked,
+        }
+    }
+
     /// The agent wants the user to look.
     pub fn calls(self) -> bool {
         self.unread && !self.stashed
@@ -160,21 +188,18 @@ impl Saved {
         };
     }
 
-    pub fn toggle_read(&mut self, key: &Key, item: &Item) {
-        if !self.see(key, item) {
-            self.mark(key, |marks| marks.unread = true);
+    pub fn set(&mut self, key: &Key, item: &Item, mark: Mark, on: bool) {
+        match (mark, on) {
+            (Mark::Read, true) => drop(self.see(key, item)),
+            (Mark::Read, false) => self.mark(key, |marks| marks.unread = true),
+            (Mark::Stashed, _) => self.mark(key, |marks| {
+                marks.stashed = on;
+                marks.parked_ms = None;
+            }),
+            (Mark::Parked, _) => {
+                self.mark(key, |marks| marks.parked_ms = on.then_some(item.since_ms));
+            }
         }
-    }
-
-    pub fn toggle_stash(&mut self, key: &Key) {
-        self.mark(key, |marks| marks.stashed = !marks.stashed);
-    }
-
-    /// Only one that is under way can be parked.
-    pub fn toggle_park(&mut self, key: &Key, item: &Item) {
-        let parked = self.status(key, item).parked;
-        let since = (item.state.is_under_way() && !parked).then_some(item.since_ms);
-        self.mark(key, |marks| marks.parked_ms = since);
     }
 
     /// Keeps a parked one parked as it goes from working to waiting and back.
@@ -276,7 +301,7 @@ mod tests {
         assert!(!saved.status(&key, &old).unread);
 
         let working = item(Doing::Working, 200, Some(90));
-        saved.toggle_park(&key, &working);
+        saved.set(&key, &working, Mark::Parked, true);
         assert!(saved.status(&key, &working).parked);
         let waiting = item(Doing::Waiting, 250, Some(250));
         assert!(saved.stay_parked(&key, &working, &waiting));
@@ -294,7 +319,7 @@ mod tests {
         saved.see(&key, &asks);
         assert!(!saved.status(&key, &asks).unread);
 
-        saved.toggle_read(&key, &done);
+        saved.set(&key, &done, Mark::Read, false);
         assert!(saved.status(&key, &done).unread);
         saved.keep("m", "smelt", |_| false);
         assert!(saved.marks.is_empty());

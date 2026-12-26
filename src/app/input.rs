@@ -14,6 +14,7 @@ use super::draw::PANES;
 use super::keys::{Checkout, Command, Match, Stroke};
 use super::rows::{Row, Tab};
 use super::space::{Direction, Key, Space};
+use super::state::Mark;
 use super::{App, Ask, Hit, Prompt, Reading, Screen, Spot};
 use crate::source::Kind;
 
@@ -511,9 +512,9 @@ impl App {
                     Some(_) => None,
                 };
             }
-            Command::ToggleRead => self.mark(|saved, key, item| saved.toggle_read(key, item)),
-            Command::Stash => self.mark(|saved, key, _| saved.toggle_stash(key)),
-            Command::Park => self.mark(|saved, key, item| saved.toggle_park(key, item)),
+            Command::ToggleRead => self.toggle(Mark::Read),
+            Command::Stash => self.toggle(Mark::Stashed),
+            Command::Park => self.toggle(Mark::Parked),
             Command::ReadAll => {
                 let keys = self.items.keys().cloned().collect();
                 self.mark_all(keys, |saved, key, item| {
@@ -662,7 +663,10 @@ impl App {
         }
         let at = keys.iter().position(|key| Some(key) == from);
         keys.rotate_left(at.map_or(0, |at| at + 1));
-        let calls = |key: &&Key| self.status(key, &self.items[*key]).calls();
+        let calls = |key: &&Key| {
+            let item = self.item(key);
+            item.is_some_and(|item| self.status(key, item).calls())
+        };
         let Some(next) = keys.iter().find(calls).cloned() else {
             self.message = Some("no agent needs you".into());
             return;

@@ -458,7 +458,7 @@ impl Painter<'_> {
                 slice.put_str(col, row, &name, base);
             }
             Row::Agent(key) => {
-                if let Some(item) = app.items.get(key) {
+                if let Some(item) = app.item(key) {
                     let hidden = app.agent_row(slice, row, (key, item), selected);
                     let place = Rect::new(hidden.start, row, hidden.end - hidden.start, 1);
                     let hit = Hit::Fold(key.clone());
@@ -680,9 +680,8 @@ impl Painter<'_> {
             }
             hint(&key(Command::Help), "keys");
         } else {
-            let agents = app.items.iter();
-            let calls = agents
-                .filter(|(key, _)| app.is_agent(key))
+            let calls = app
+                .agents()
                 .filter(|(key, item)| app.status(key, item).calls())
                 .count();
             if calls > 0 {
@@ -768,7 +767,7 @@ impl Painter<'_> {
 impl App {
     fn agent(&self, key: &Key) -> Option<(&Item, Status)> {
         let key = self.subject(key);
-        let item = self.items.get(key)?;
+        let item = self.item(key)?;
         self.is_agent(key).then(|| (item, self.status(key, item)))
     }
 
@@ -803,7 +802,7 @@ impl App {
         if let Some(name) = &window.name {
             return name.clone();
         }
-        if let Some(item) = self.items.get(self.subject(&window.focus)) {
+        if let Some(item) = self.item(self.subject(&window.focus)) {
             return item.label();
         }
         let mut panes = window.panes.all().into_iter();
@@ -894,7 +893,7 @@ impl App {
 
         // It may hang below one of another project.
         let above = twig.parent.and_then(|parent| {
-            let project = &self.items.get(&parent)?.project;
+            let project = &self.item(&parent)?.project;
             Some((parent.machine, project))
         });
         let is_elsewhere = above.is_some_and(|above| above != (key.machine.clone(), &item.project));

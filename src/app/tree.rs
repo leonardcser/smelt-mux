@@ -41,7 +41,7 @@ impl App {
     /// The agent that started `key`, if it still runs.
     pub fn starter(&self, key: &Key) -> Option<&Key> {
         let starter = self.starters.get(key)?;
-        (!self.stopping.contains_key(starter)).then_some(starter)
+        (!self.ends(starter)).then_some(starter)
     }
 
     /// The agents above `key`, the nearest first.
@@ -58,7 +58,7 @@ impl App {
     pub fn section(&self, key: &Key, item: &Item) -> Option<Section> {
         Section::of(self.saved.status(key, item)).or_else(|| {
             let starter = self.starter(key)?;
-            self.section(starter, self.items.get(starter)?)
+            self.section(starter, self.item(starter)?)
         })
     }
 
@@ -71,7 +71,7 @@ impl App {
 
     /// The agent it hangs below in the list.
     pub fn parent(&self, key: &Key) -> Option<&Key> {
-        let section = |key| self.section(key, self.items.get(key)?);
+        let section = |key| self.section(key, self.item(key)?);
         let starter = self.starter(key)?;
         (section(starter) == section(key)).then_some(starter)
     }

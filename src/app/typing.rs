@@ -25,7 +25,7 @@ impl App {
         self.refused.remove(&agent);
         // An answer to it is no talk.
         let asks = |item: &Item| item.state == State::NeedsYou;
-        if self.starters.contains_key(&agent) && !self.items.get(&agent).is_some_and(asks) {
+        if self.starters.contains_key(&agent) && !self.item(&agent).is_some_and(asks) {
             self.unsaved |= self.saved.talk(&agent);
         }
         let waits = match self.views.get(key) {
