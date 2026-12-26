@@ -551,11 +551,11 @@ impl Painter<'_> {
         }
         let in_front = app.screen == Screen::Front && !app.help;
         let mode = match (&app.finder, app.typing, app.anchor) {
-            _ if app.help => Some(("keys", Color::White)),
-            (Some(finder), ..) if finder.typing => Some(("find", Color::White)),
-            (Some(_), ..) => Some(("normal", Color::White)),
-            (_, true, _) => Some(("insert", Color::Green)),
-            (.., Some(_)) => Some(("select", Color::Yellow)),
+            _ if app.help => Some(("KEYS", Color::White)),
+            (Some(finder), ..) if finder.typing => Some(("FIND", Color::White)),
+            (Some(_), ..) => Some(("NORMAL", Color::White)),
+            (_, true, _) => Some(("INSERT", Color::Green)),
+            (.., Some(_)) => Some(("SELECT", Color::Yellow)),
             _ => None,
         };
         let col = match (app.space().filter(|_| in_front), mode) {
