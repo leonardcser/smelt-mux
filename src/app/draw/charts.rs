@@ -10,12 +10,19 @@ use super::{AGENT, COST, DIM, Painter, QUIET, RULE, fg, rgb, shorten};
 use crate::app::Hit;
 use crate::app::usage::{Measure, Part, Period, date, input, price, short, tokens};
 
-/// The rows of a chart without its labels.
-const BARS: u16 = 8;
+/// The row of the days, and the rows around their bars.
+const DAYS: u16 = 6;
+const AROUND: u16 = 4;
+/// The rows of the bars, and whether there are lists, from the most to the least
+/// that shows. The load comes first.
+const SHAPES: [(u16, bool); 4] = [(8, true), (4, true), (4, false), (2, false)];
 /// The cells for the scale on the left of a chart, and a gap.
 const SCALE: u16 = 7;
 /// How many models or projects always show, if there are as many.
 const LEAST: u16 = 3;
+/// The cells of the numbers in a list, and of one with names that can be read.
+const NUMBERS: u16 = 16;
+const LIST: u16 = 27;
 /// How bright the lowest row of a chart is, compared to the highest.
 const FADED: f64 = 0.3;
 
@@ -57,18 +64,29 @@ impl Painter<'_> {
             (format!("{}%", cached.unwrap_or(0)), "input cached"),
             (short(total.calls), "requests"),
         ] {
+            let width = display_width(&value).max(display_width(name));
+            if col + width >= slice.width() {
+                break;
+            }
             slice.put_str(col, 3, &value, fg(Color::White).bold());
             slice.put_str(col, 4, name, fg(DIM));
-            col += display_width(&value).max(display_width(name)) + 4;
+            col += width + 4;
         }
-        self.days(slice, 6);
-        let row = 6 + BARS + 4;
-        let row = self.parts(slice, row);
+        let room = slice.height().saturating_sub(self.load_rows(0));
+        let fits = |(bars, lists): &(u16, bool)| {
+            let lists = if *lists { LEAST + 2 } else { 0 };
+            DAYS + bars + AROUND + lists <= room
+        };
+        let shape = SHAPES.into_iter().find(fits);
+        let (bars, lists) = shape.unwrap_or(SHAPES[SHAPES.len() - 1]);
+        self.days(slice, DAYS, bars);
+        let row = DAYS + bars + AROUND;
+        let row = if lists { self.parts(slice, row) } else { row };
         self.machines(slice, row);
     }
 
-    /// What each day took as bars.
-    fn days(&mut self, slice: &mut GridSlice<'_>, top: u16) {
+    /// What each day took as bars, which are `tall`.
+    fn days(&mut self, slice: &mut GridSlice<'_>, top: u16, tall: u16) {
         let app = self.app;
         let measure = app.measure;
         let start = 2 + SCALE;
@@ -101,8 +119,8 @@ impl Painter<'_> {
         } else {
             slice.put_str(col, top, &format!("last {} days", days.len()), fg(DIM));
         }
-        let bottom = top + 1 + BARS;
-        for (row, value) in [(top + 1, most), (top + 1 + BARS / 2, most / 2.0)] {
+        let bottom = top + 1 + tall;
+        for (row, value) in [(top + 1, most), (top + 1 + tall / 2, most / 2.0)] {
             let text = measure.text(value);
             let at = start.saturating_sub(display_width(&text) + 1);
             slice.put_str(at, row, &text, fg(DIM));
@@ -118,9 +136,9 @@ impl Painter<'_> {
                 true => measure.of(used) / most,
                 false => 0.0,
             };
-            let eighths = (share * f64::from(BARS * 8)).ceil() as u64;
-            put_bar(slice, Rect::new(col, top + 1, bar, BARS), eighths, color);
-            let place = Rect::new(col, top + 1, each, BARS);
+            let eighths = (share * f64::from(tall * 8)).ceil() as u64;
+            put_bar(slice, Rect::new(col, top + 1, bar, tall), eighths, color);
+            let place = Rect::new(col, top + 1, each, tall);
             self.hits
                 .record_local(slice.grid_rect(), place, Hit::Day(*day));
         }
@@ -140,7 +158,7 @@ impl Painter<'_> {
         }
     }
 
-    /// What used the most, side by side. Returns the row below.
+    /// What used the most, as many lists side by side as fit. Returns the row below.
     fn parts(&self, slice: &mut GridSlice<'_>, top: u16) -> u16 {
         let app = self.app;
         let measure = app.measure;
@@ -149,13 +167,15 @@ impl Painter<'_> {
             ("By project", Part::Project),
             ("By machine", Part::Machine),
         ];
-        let width = (slice.width().saturating_sub(4) / parts.len() as u16).min(56);
+        let across = slice.width().saturating_sub(4);
+        let count = (across / LIST).clamp(1, parts.len() as u16);
+        let width = (across / count).min(56);
         // Its title and the gap below, and then the load.
         let room = slice.height().saturating_sub(top + 2);
         let load = self.load_rows(room.saturating_sub(LEAST));
         let rows = room.saturating_sub(load).clamp(LEAST, 14);
         let mut most_rows = 0;
-        for (at, (title, part)) in parts.into_iter().enumerate() {
+        for (at, (title, part)) in parts.into_iter().take(count.into()).enumerate() {
             let col = 2 + at as u16 * width;
             slice.put_str(col, top, title, fg(Color::White).bold());
             let lines = app.usage.parts(app.period, part, measure);
@@ -163,8 +183,7 @@ impl Painter<'_> {
             most_rows = most_rows.max(lines.len().min(rows.into()) as u16);
             for (row, (name, total)) in (top + 1..).zip(lines.iter().take(rows.into())) {
                 // Name, bar, tokens and cost, with a gap to the next column.
-                let numbers = 16;
-                let room = width.saturating_sub(numbers + 3);
+                let room = width.saturating_sub(NUMBERS + 3);
                 let names = (room * 3 / 5).max(8).min(room);
                 slice.put_str(col, row, &shorten(name, names), fg(QUIET));
                 let bars = room.saturating_sub(names + 1);
@@ -222,5 +241,102 @@ fn put_line(slice: &mut GridSlice<'_>, (col, row): (u16, u16), cells: u16, color
     // Half as high as the row, so the bars of a table stay apart.
     for x in col..col + cells {
         slice.set(x, row, '▄', fg(color));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smelt_control::{UsageGroup, UsageTotal};
+    use smelt_term::HitRegistry;
+    use smelt_term::grid::Grid;
+
+    use super::*;
+    use crate::app::state::now_ms;
+    use crate::app::usage::query;
+    use crate::app::{App, Station};
+    use crate::history::{HOUR_MS, STEP_MS, Sample};
+    use crate::load::Load;
+    use crate::machine::Machine;
+
+    /// Four machines that were busy, the third with a GPU.
+    fn busy() -> App {
+        let mut app = crate::app::tests::app();
+        let here = app.stations[0].machine.clone();
+        app.stations.clear();
+        for (at, name) in ["macbook", "dev", "ai", "bench"].into_iter().enumerate() {
+            let load = Load {
+                cpu: 20,
+                memory: 40,
+                disk: 90,
+                gpu: (at == 2).then_some(10),
+                gpu_memory: (at == 2).then_some(55),
+            };
+            let samples = (0..60).rev().map(|back| Sample {
+                at_ms: now_ms() - back * STEP_MS * 24,
+                load,
+                peak: None,
+            });
+            app.stations.push(Station {
+                machine: Machine {
+                    name: name.into(),
+                    ..here.clone()
+                },
+                color: None,
+                load: Some(load),
+                past: samples.collect(),
+                feeds: Vec::new(),
+                builds: None,
+                home: String::new(),
+                places: Vec::new(),
+            });
+            let rows = (0..20u64).map(|model| UsageGroup {
+                start_ms: Some(now_ms() - HOUR_MS),
+                provider: None,
+                model: Some(format!("model-{model}")),
+                project: None,
+                session: None,
+                total: UsageTotal {
+                    calls: 38_300,
+                    prompt_tokens: 449_000_000,
+                    completion_tokens: 9_000_000,
+                    cache_read_tokens: 9_000_000_000,
+                    cost_usd: Some(35_200.0),
+                    ..UsageTotal::default()
+                },
+            });
+            app.usage.update(name, &query(true), Ok(rows.collect()));
+        }
+        app
+    }
+
+    fn page(app: &App, width: u16, height: u16) -> String {
+        let mut grid = Grid::new(width, height);
+        let mut hits = HitRegistry::new();
+        let mut painter = Painter {
+            app,
+            hits: &mut hits,
+        };
+        painter.usage(&mut grid.slice_mut(Rect::new(0, 0, width, height)));
+        let row = |y| {
+            let cells = grid.row(y).iter();
+            let text: String = cells.map(|cell| cell.symbol.as_str().to_owned()).collect();
+            text.trim_end().to_owned() + "\n"
+        };
+        (0..height).map(row).collect()
+    }
+
+    #[test]
+    fn a_small_page_shows_less_but_nothing_cut_off() {
+        for (width, height) in [(183, 52), (120, 29), (80, 23), (60, 52), (50, 17)] {
+            let page = page(&busy(), width, height);
+            for name in ["Load", "macbook", "dev", "ai", "bench"] {
+                assert!(page.contains(name), "{name}");
+            }
+            let has_all = page.contains("requests");
+            assert_eq!(has_all, width > 50);
+            assert!(has_all || !page.contains("req"));
+            assert_eq!(page.contains("By model"), height > 23);
+            assert_eq!(page.contains("model-1 "), height > 23);
+        }
     }
 }

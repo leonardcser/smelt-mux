@@ -80,6 +80,8 @@ impl Painter<'_> {
         };
 
         let mut row = top + 1;
+        // Below the last chart of each column.
+        let mut ends = vec![row; charts.into()];
         for (at, station) in app.stations.iter().enumerate() {
             row += if at > 0 { gap(tall) } else { 0 };
             let past = means(&station.past, axis.range(), axis.cells.into());
@@ -109,6 +111,7 @@ impl Painter<'_> {
                 }
                 let place = Rect::new(left, row + 1, axis.cells, tall);
                 axis.chart(slice, place, &measure, &past, hovered);
+                ends[usize::from(at)] = place.bottom() + u16::from(self.error(station).is_some());
             }
             row += 1 + tall;
             if let Some(error) = self.error(station) {
@@ -117,11 +120,11 @@ impl Painter<'_> {
                 row += 1;
             }
         }
-        for at in 0..charts {
+        for (at, end) in (0..).zip(ends) {
             let left = 2 + NAMES + at * each + SCALE;
-            axis.times(slice, left, row);
+            axis.times(slice, left, end);
             for col in 0..axis.cells {
-                let place = Rect::new(left + col, top + 1, 1, row - top - 1);
+                let place = Rect::new(left + col, top + 1, 1, end - top - 1);
                 let hit = Hit::Time(axis.time(col));
                 self.hits.record_local(slice.grid_rect(), place, hit);
             }

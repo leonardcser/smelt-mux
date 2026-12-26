@@ -75,7 +75,7 @@ impl Source for Fake {
     }
 }
 
-fn app() -> App {
+pub fn app() -> App {
     let (tell, _) = mpsc::unbounded_channel();
     let mut app = App::new(Config::default(), Saved::default(), tell).unwrap();
     let feeds = [Kind::Terminal, Kind::Agent].map(|kind| Feed {
