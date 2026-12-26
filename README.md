@@ -144,8 +144,8 @@ and wherever they work. They move and go away with it:
 
 The tree below an agent is folded until you press `l`, and `+24` says how many
 that hides. One that needs you shows even then. `h` folds it again. On an agent
-with nothing to fold, `h` goes to the one that started it. A click on the lines or
-on the number does the same.
+with nothing to fold, `h` goes to the one that started it. A click on the lines
+or on the number does the same.
 
 What such an agent finishes is news for the one that started it, so it does not
 call you. It does when it asks something, once you typed something else than an
