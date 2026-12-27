@@ -20,9 +20,7 @@ pub struct Upload {
 impl App {
     /// Types a key or pastes text, now or once the program is ready for it.
     pub fn type_into(&mut self, key: &Key, event: Event) {
-        // It may have no reason to refuse any more.
         let agent = self.subject(key).clone();
-        self.refused.remove(&agent);
         // An answer to it is no talk.
         let asks = |item: &Item| item.state == State::NeedsYou;
         if self.starters.contains_key(&agent) && !self.item(&agent).is_some_and(asks) {

@@ -103,7 +103,7 @@ impl Source for Terminals {
         Box::pin(async move { Ok(self.helpers.ask(&ask).await?.0) })
     }
 
-    fn stop(&self, id: &str, _now: bool) -> Later<'_, Result<(), String>> {
+    fn stop(&self, id: &str) -> Later<'_, Result<(), String>> {
         let id = id.to_owned();
         Box::pin(async move { self.machine.ask(&["terminal", "stop", &id]).await.map(drop) })
     }

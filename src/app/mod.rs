@@ -102,7 +102,7 @@ pub enum Msg {
     Started(Key, Result<(New, String), String>),
     Revived(Key, Result<String, String>),
     /// Whether it had to stop now.
-    Stopped(Key, bool, Result<(), String>),
+    Stopped(Key, Result<(), String>),
     /// What to paste for the files that this upload took.
     Uploaded(tokio::task::Id, Result<String, String>),
     Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
@@ -303,10 +303,8 @@ pub struct App {
     reviving: HashSet<Key>,
     /// The windows they were in.
     stopping: HashMap<Key, Option<usize>>,
-    /// The pane in front that the last key closed.
-    closed: Option<Key>,
-    /// Agents that did not stop, and why.
-    refused: HashMap<Key, String>,
+    /// What the last key closed, if it was selected or had the focus, and where.
+    closed: Option<(Key, Screen)>,
     /// The terminals that show agents, by agent.
     homes: BTreeMap<Key, Key>,
     /// The agents that started others, by the one they started.
@@ -419,7 +417,6 @@ impl App {
             reviving: HashSet::new(),
             stopping: HashMap::new(),
             closed: None,
-            refused: HashMap::new(),
             homes: BTreeMap::new(),
             starters: BTreeMap::new(),
             twigs: BTreeMap::new(),
@@ -643,7 +640,6 @@ impl App {
             self.items.remove(&key);
             self.stopping.remove(&key);
             self.leaving.remove(&key);
-            self.refused.remove(&key);
             // One that went while nobody watched can come back.
             if was == Link::Up && !self.reviving.contains(&key) {
                 self.drop_pane(&key);
@@ -823,7 +819,7 @@ impl App {
         }
         // The user ended it before it was back.
         if self.stopping.contains_key(&new) {
-            self.stop(&new, false);
+            self.stop(&new);
         }
         self.refresh();
     }
@@ -1139,15 +1135,21 @@ impl App {
         panes.find(is_there).cloned()
     }
 
-    /// Ends agents and terminals, and closes their panes. Without `now` an agent
-    /// may refuse, which brings it back with what was typed there.
-    fn end(&mut self, keys: &[Key], now: bool) {
-        let front = self.target().filter(|_| self.screen == Screen::Front);
+    /// Ends agents and terminals, whatever they do, and closes their panes.
+    fn end(&mut self, keys: &[Key]) {
+        let screen = self.screen;
+        let target = self
+            .target()
+            .map(|key| self.home(self.subject(&key)).clone());
         for key in keys {
             let agent = self.subject(key).clone();
+            if self.is_out_of_hand(&agent) {
+                self.message = Some(self.out_of_hand(&agent));
+                continue;
+            }
             let home = self.home(&agent).clone();
             if self.items.contains_key(&agent) || self.fresh.contains(&agent) {
-                self.stop(&agent, now);
+                self.stop(&agent);
             } else if self.starting.contains_key(&home) || self.reviving.contains(&home) {
                 // It stops once it has started.
                 self.stopping.insert(home.clone(), self.window_of(&home));
@@ -1155,15 +1157,15 @@ impl App {
                 self.drop_view(&home);
             }
             self.close_pane(&home);
-            if front.as_ref() == Some(&home) {
-                self.closed = Some(home);
+            if target.as_ref() == Some(&home) {
+                self.closed = Some((home, screen));
             }
         }
         self.refresh();
     }
 
     /// Stops an agent or a terminal. The terminal that shows an agent ends too.
-    fn stop(&mut self, key: &Key, now: bool) {
+    fn stop(&mut self, key: &Key) {
         let Some(feed) = self.feed(key) else { return };
         let source = Arc::clone(&feed.source);
         let home = self.home(key).clone();
@@ -1174,7 +1176,6 @@ impl App {
         let window = self.window_of(&home).or(before);
         self.stopping.insert(home.clone(), window);
         self.stopping.insert(key.clone(), window);
-        self.refused.remove(&key);
         // Nothing is left of one in which nothing was said.
         if let Some(item) = self.item(&key).filter(|item| !item.unused) {
             let stopped = Change::Stopped(key.clone(), Box::new(item.clone()));
@@ -1182,16 +1183,18 @@ impl App {
             self.undone.clear();
         }
         tokio::spawn(async move {
-            let mut result = source.stop(&key.id, now).await;
-            if let Some(around) = around.filter(|_| now || result.is_ok()) {
-                result = around.stop(&home.id, true).await;
+            let mut result = source.stop(&key.id).await;
+            if let Some(around) = around {
+                result = around.stop(&home.id).await;
             }
-            let _ = tell.send(Msg::Stopped(key, now, result));
+            let _ = tell.send(Msg::Stopped(key, result));
         });
     }
 
-    /// Something still runs that was to stop. It gets back the window it had.
-    fn take_back(&mut self, key: &Key) {
+    /// Something still runs that was to stop. It gets back the window it had,
+    /// which `opens` if its user was there.
+    fn take_back(&mut self, key: &Key, opens: bool) {
+        self.done.retain(|change| change.stopped() != Some(key));
         let home = self.home(key).clone();
         let window = self.stopping.remove(key).flatten();
         self.stopping.remove(&home);
@@ -1206,8 +1209,7 @@ impl App {
             let space = &mut self.saved.spaces[at];
             let last = space.windows.len() - 1;
             space.shift(last, window.min(last));
-            // Unless the user went on with something else.
-            if self.closed.take_if(|closed| *closed == home).is_some() {
+            if opens {
                 self.open(&home);
             }
         }

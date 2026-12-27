@@ -265,7 +265,7 @@ impl App {
                 } else {
                     // Its pane was closed, which ends it.
                     self.rename(key, &new);
-                    self.stop(&new, false);
+                    self.stop(&new);
                 }
             }
         }

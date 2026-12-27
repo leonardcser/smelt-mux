@@ -70,7 +70,7 @@ impl Source for Fake {
         Box::pin(std::future::pending())
     }
 
-    fn stop(&self, _: &str, _: bool) -> Later<'_, Result<(), String>> {
+    fn stop(&self, _: &str) -> Later<'_, Result<(), String>> {
         Box::pin(std::future::pending())
     }
 }
@@ -311,35 +311,48 @@ async fn keys_of_the_list_work_on_what_the_finder_selects() {
     esc(&mut app);
     press(&mut app, "s");
     assert_eq!(list(&app), ">a1 stashed");
-    press(&mut app, "dd");
+    press(&mut app, "ddy");
     assert!(app.stopping.contains_key(&key(&app, AGENT, "b2")));
     assert!(app.finder.unwrap().selected().is_none());
 }
 
 #[tokio::test]
-async fn what_ends_work_asks_first() {
+async fn closing_always_asks_the_same_before_anything_moves() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));
-    let News::Items(mut agents) = items(&["a2", "a3"]) else {
+    let News::Items(mut agents) = items(&["a2", "a3", "a4"]) else {
         unreachable!()
     };
     agents[0].state = State::Working;
+    agents[2].locked = true;
     app.learn(0, AGENT, News::Items(agents));
+    let question = |app: &App| app.question.as_ref().map(|question| question.text.clone());
+
     press(&mut app, "ggdd");
-    assert!(app.question.is_some());
+    assert_eq!(question(&app).as_deref(), Some("close \"a2\"?"));
+    assert_eq!(list(&app), ">a2 a3 a4");
     press(&mut app, "n");
-    assert_eq!(list(&app), ">a2 a3");
+    assert_eq!(list(&app), ">a2 a3 a4");
     press(&mut app, "ddy");
-    assert_eq!(list(&app), ">a3");
+    assert_eq!(list(&app), ">a3 a4");
     press(&mut app, "dd");
-    assert!(app.question.is_none());
-    assert_eq!(list(&app), "");
-    // One that refuses comes back, and is stopped only after a yes.
-    let agent = key(&app, AGENT, "a3");
-    app.stopped(&agent, false, Err("the prompt has unsent text".into()));
-    assert_eq!(list(&app), ">a3");
+    assert_eq!(question(&app).as_deref(), Some("close \"a3\"?"));
     press(&mut app, "y");
-    assert_eq!(list(&app), "");
+    assert_eq!(list(&app), ">a4");
+
+    // One that runs on is selected again, and says why.
+    app.stopped(&key(&app, AGENT, "a3"), Err("offline".into()));
+    assert_eq!(list(&app), ">a3 a4");
+    let expected = "\"a3\" did not close: offline";
+    assert_eq!(app.message.as_deref(), Some(expected));
+    assert!(app.question.is_none());
+
+    press(&mut app, "Gdd");
+    assert!(app.question.is_none());
+    let expected = "\"a4\" can only be closed in its own terminal";
+    assert_eq!(app.message.as_deref(), Some(expected));
+    press(&mut app, "ggVGddy");
+    assert_eq!(list(&app), ">a4");
 
     app.open(&key(&app, TERMINAL, "a1"));
     app.command(&Command::ClosePane);
@@ -361,7 +374,7 @@ fn processes(known: &[(&str, u32)]) -> News {
 }
 
 #[tokio::test]
-async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_refuses() {
+async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_fails() {
     let mut app = app();
     app.learn(0, AGENT, items(&["a1", "a2", "a3"]));
     let agents = ["a1", "a2", "a3"].map(|id| key(&app, AGENT, id));
@@ -374,30 +387,26 @@ async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_refuses() {
     let terminal = Terminal::spawn(command, Box::new(app.events()));
     app.views.insert(agents[1].clone(), terminal);
     app.command(&Command::ClosePane);
+    press(&mut app, "y");
     assert_eq!(show(&app), "a[a1 a3]");
     assert_eq!(app.agents().count(), 2);
     // What was typed is still there, and so is the user.
-    app.stopped(&agents[1], false, Err("the prompt has unsent text".into()));
+    app.stopped(&agents[1], Err("offline".into()));
     assert_eq!(show(&app), "a[a1 a2 a3]");
     assert!(app.views.get(&agents[1]).is_some());
     assert_eq!(app.target(), Some(agents[1].clone()));
-    assert!(app.question.is_none());
 
-    // It may stop once the text is gone.
-    app.type_into(&agents[1], Event::Key(KeyCode::Backspace.into()));
+    // Unless that one went on with something else.
     app.command(&Command::ClosePane);
-    assert!(app.question.is_none());
+    press(&mut app, "y");
     app.input(&mut Surface::default(), Event::Paste("x".into()));
-    app.stopped(&agents[1], false, Err("the prompt has unsent text".into()));
+    app.stopped(&agents[1], Err("offline".into()));
     assert_ne!(app.target(), Some(agents[1].clone()));
 
     app.open(&agents[1]);
     app.command(&Command::ClosePane);
-    let question = app.question.as_ref().map(|question| &*question.text);
-    let expected = "close this pane? the prompt has unsent text";
-    assert_eq!(question, Some(expected));
     press(&mut app, "y");
-    app.stopped(&agents[1], true, Ok(()));
+    app.stopped(&agents[1], Ok(()));
     assert!(app.views.get(&agents[1]).is_none());
     app.learn(0, AGENT, items(&["a1", "a3"]));
     assert_eq!(show(&app), "a[a1 a3]");
@@ -421,12 +430,12 @@ async fn a_terminal_and_the_agent_it_shows_are_one() {
     app.open_row();
     assert_eq!(show(&app), "a[a8 a9]");
     app.command(&Command::Agents);
-    press(&mut app, "dd");
+    press(&mut app, "ddy");
     assert_eq!(list(&app), ">a1");
     assert_eq!(show(&app), "a[a8]");
     app.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 12)]));
     assert_eq!(show(&app), "a[a8]");
-    app.stopped(&key(&app, AGENT, "a2"), false, Err("no".into()));
+    app.stopped(&key(&app, AGENT, "a2"), Err("no".into()));
     assert_eq!(show(&app), "a[a8 a9]");
 
     // Without its agent it is a terminal like any other.
@@ -749,7 +758,7 @@ async fn the_list_shows_what_the_user_did_before_a_source_tells() {
 
     // One that comes back is there before it is told that it was gone, and as
     // the user left it.
-    press(&mut app, "Gsjdd");
+    press(&mut app, "Gsjddy");
     assert_eq!(list(&app), ">a9");
     press(&mut app, "u");
     assert_eq!(list(&app), ">a9 stashed");
@@ -758,7 +767,7 @@ async fn the_list_shows_what_the_user_did_before_a_source_tells() {
     app.revived(&agents[1], Ok("a2".into()));
     app.learn(0, AGENT, items(&["a2", "a9"]));
     assert_eq!(list(&app), ">a9 stashed");
-    press(&mut app, "jdd");
+    press(&mut app, "jddy");
     app.learn(0, AGENT, items(&["a9"]));
     press(&mut app, "u");
     assert_eq!(list(&app), ">a9 stashed");
@@ -884,12 +893,9 @@ async fn an_agent_ends_alone_or_with_those_it_started() {
     app.learn(0, AGENT, started(&TEAM));
     app.show_list(Tab::Agents);
     press(&mut app, "zRggdd");
-    let question = app.question.as_ref().map(|question| &*question.text);
-    let expected = "stop a1? 1 of the 5 agents it started still works";
-    assert_eq!(question, Some(expected));
-    press(&mut app, "y");
+    press(&mut app, "n");
     assert_eq!(app.agents().count(), 7);
-    press(&mut app, "ddo");
+    press(&mut app, "ddy");
     assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\na6\n└─ b7\n");
     press(&mut app, "Gkdda");
     assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\n");

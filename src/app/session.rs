@@ -106,7 +106,7 @@ impl App {
         // Nobody misses a session in which nothing was said. The dialog that led
         // away from it may still be open there.
         if self.items.get(old).is_some_and(|item| item.unused) {
-            self.stop(old, true);
+            self.stop(old);
         }
         self.refresh();
     }

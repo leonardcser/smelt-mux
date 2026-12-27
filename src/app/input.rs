@@ -349,19 +349,22 @@ impl App {
                 });
             }
             Command::CloseWindow => {
-                let window = space.window();
-                let panes = window.map(|window| window.panes.all());
-                let keys = panes.into_iter().flatten().map(|pane| pane.key.clone());
-                let keys = keys.collect();
-                self.ask_to_end("close this window", keys);
+                let window = self.space().and_then(Space::window);
+                let Some(window) = window else { return };
+                let panes = window.panes.all().into_iter();
+                let keys = panes.map(|pane| pane.key.clone()).collect();
+                let what = format!("\"{}\"", self.window_name(window));
+                self.ask_to_close(&what, keys);
             }
             Command::CloseProject => {
                 let keys = space.panes().map(|pane| pane.key.clone()).collect();
-                let project = space.project.clone();
-                self.ask_to_end(&format!("close {project}"), keys);
+                let what = format!("\"{}\"", space.project);
+                self.ask_to_close(&what, keys);
             }
             Command::ClosePane => {
-                self.ask_to_end("close this pane", target.into_iter().collect());
+                let Some(target) = target else { return };
+                let what = format!("\"{}\"", self.name(self.subject(&target)));
+                self.ask_to_close(&what, vec![target]);
             }
             Command::BreakPane => space.break_out(),
             Command::Scroll => self.start_reading(),
@@ -526,7 +529,7 @@ impl App {
                 });
                 self.refresh();
             }
-            Command::Stop => self.stop_rows(),
+            Command::Stop => self.close_rows(),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::Widen(cells) => {
@@ -620,37 +623,39 @@ impl App {
         rows.map(|(_, row)| row.clone()).collect()
     }
 
-    fn stop_rows(&mut self) {
-        let (mut agents, mut ends) = (0, Vec::new());
+    fn close_rows(&mut self) {
+        let mut keys = Vec::new();
+        let rows = self.selected_rows();
         let mut names = Vec::new();
-        for row in self.selected_rows() {
+        for row in &rows {
             match row {
                 Row::Agent(key) => {
-                    agents += 1;
-                    names.push(self.name(&key));
-                    ends.push(key);
+                    names.push(self.name(key));
+                    keys.push(key.clone());
                 }
                 Row::Space(space) => {
-                    names.push(self.saved.spaces[space].project.clone());
-                    let panes = self.saved.spaces[space].panes();
-                    ends.extend(panes.map(|pane| pane.key.clone()));
+                    let space = &self.saved.spaces[*space];
+                    names.push(space.project.clone());
+                    keys.extend(space.panes().map(|pane| pane.key.clone()));
                 }
                 Row::Window(space, window) => {
-                    let window = &self.saved.spaces[space].windows[window];
+                    let window = &self.saved.spaces[*space].windows[*window];
                     names.push(self.window_name(window));
                     let panes = window.panes.all();
-                    ends.extend(panes.into_iter().map(|pane| pane.key.clone()));
+                    keys.extend(panes.into_iter().map(|pane| pane.key.clone()));
                 }
                 _ => {}
             }
         }
         self.anchor = None;
-        let what = match agents {
-            0 => format!("close {}", names.join(", ")),
-            1 => format!("stop {}", names[0]),
-            count => format!("stop {count} agents"),
+        let what = match &names[..] {
+            [name] => format!("\"{name}\""),
+            names if rows.iter().all(|row| row.agent().is_some()) => {
+                format!("{} agents", names.len())
+            }
+            names => format!("{} of these", names.len()),
         };
-        self.ask_to_end(&what, ends);
+        self.ask_to_close(&what, keys);
     }
 
     /// Goes to the next agent that wants the user to look.

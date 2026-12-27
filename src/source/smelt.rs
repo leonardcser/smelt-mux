@@ -129,13 +129,10 @@ impl Source for Smelt {
         }))
     }
 
-    fn stop(&self, id: &str, now: bool) -> Later<'_, Result<(), String>> {
+    fn stop(&self, id: &str) -> Later<'_, Result<(), String>> {
         let session = self.machine.host.session(id);
         Box::pin(async move {
-            let stopped = match now {
-                true => session.stop_now().await,
-                false => session.stop().await,
-            };
+            let stopped = session.stop_now().await;
             stopped.map(drop).map_err(reason)
         })
     }
@@ -242,6 +239,7 @@ fn item(status: &PublicStatus) -> Item {
         },
         watched: report.focused,
         background: report.running_procs > 0,
+        locked: report.control.is_none(),
         stays: false,
         process: report.window,
         started_by: session.started_by.clone(),

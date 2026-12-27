@@ -80,8 +80,8 @@ pub trait Source: Send + Sync {
     /// Brings back one that no longer runs, and returns the ID it has now.
     fn revive(&self, id: &str, cwd: &str) -> Later<'_, Result<String, String>>;
 
-    /// Ends one. Without `now` it may refuse, and say why.
-    fn stop(&self, id: &str, now: bool) -> Later<'_, Result<(), String>>;
+    /// Ends one, whatever it does.
+    fn stop(&self, id: &str) -> Later<'_, Result<(), String>>;
 }
 
 /// The sources of a machine.
@@ -131,6 +131,8 @@ pub struct Item {
     pub watched: bool,
     /// Processes that it started still run.
     pub background: bool,
+    /// Only its own terminal can end it.
+    pub locked: bool,
     /// It stays once its program ends, with its last screen.
     pub stays: bool,
     /// The program that shows an agent on its machine, or the one in front in a
@@ -182,11 +184,6 @@ impl Item {
     /// It ended, and only its last words are left.
     pub fn has_ended(&self) -> bool {
         matches!(self.state, State::Ended(_))
-    }
-
-    /// Something runs that would end with it.
-    pub fn is_busy(&self) -> bool {
-        self.state.is_under_way() || self.background
     }
 }
 

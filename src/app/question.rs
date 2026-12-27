@@ -1,7 +1,8 @@
-//! Asks before something ends that cannot come back as it was.
+//! Asks before something ends, always in the same way.
 
-use super::App;
+use super::rows::Row;
 use super::space::Key;
+use super::{App, Screen};
 
 /// Covers the status line until it is answered. Any other key means no.
 pub struct Question {
@@ -34,87 +35,58 @@ impl App {
         let answers = self.question.take().map(|question| question.answers);
         let mut answers = answers.into_iter().flatten();
         if let Some(answer) = answers.find(|answer| answer.key == key) {
-            self.end(&answer.ends, true);
+            self.end(&answer.ends);
         }
     }
 
-    /// Ends agents and terminals with their panes, and asks first if that ends
-    /// work, or if they started agents that would run on. `what` says what the
-    /// user does.
-    pub fn ask_to_end(&mut self, what: &str, keys: Vec<Key>) {
+    /// Asks whether to end agents and terminals with their panes. `what` names
+    /// them. Whatever else they started may end too.
+    pub fn ask_to_close(&mut self, what: &str, keys: Vec<Key>) {
         let mut keys: Vec<_> = keys.iter().map(|key| self.subject(key).clone()).collect();
         keys.sort();
         keys.dedup();
-        let (mut works, mut refused, mut terminals) = (0, None, 0);
-        for key in &keys {
-            let Some(item) = self.item(key) else {
-                continue;
-            };
-            if self.is_agent(key) {
-                refused = refused.or(self.refused.get(key));
-                works += usize::from(item.is_busy());
-            } else {
-                terminals += usize::from(!item.has_ended());
-            }
+        let Some(first) = keys.first() else { return };
+        if keys.iter().all(|key| self.is_out_of_hand(key)) {
+            self.message = Some(self.out_of_hand(first));
+            return;
         }
-        let why = [
-            match works {
-                0 => refused.cloned(),
-                1 => Some("the agent still works".to_owned()),
-                count => Some(format!("{count} agents still work")),
-            },
-            match terminals {
-                0 => None,
-                1 => Some("a terminal ends".to_owned()),
-                count => Some(format!("{count} terminals end")),
-            },
-        ];
-        let below = self.agents().filter(|(key, _)| self.is_below(key, &keys));
-        let below: Vec<_> = below.filter(|(key, _)| !keys.contains(key)).collect();
-        let busy = below.iter().filter(|(_, item)| item.is_busy()).count();
-        let started = match (below.len(), busy) {
-            (0, _) => None,
-            (1, 0) => Some("an agent it started runs on".to_owned()),
-            (1, _) => Some("an agent it started still works".to_owned()),
-            (count, 0) => Some(format!("{count} agents it started run on")),
-            (count, 1) => Some(format!("1 of the {count} agents it started still works")),
-            (count, busy) => Some(format!(
-                "{busy} of the {count} agents it started still work"
-            )),
-        };
-        let why: Vec<_> = why.into_iter().chain([started]).flatten().collect();
-        let text = format!("{what}? {}", why.join(", "));
-        let below: Vec<_> = below.into_iter().map(|(key, _)| key.clone()).collect();
-        if why.is_empty() {
-            self.end(&keys, false);
-        } else if below.is_empty() {
-            self.ask(text, &[("y", "yes", &keys)]);
-        } else {
-            let all = [&keys[..], &below].concat();
-            self.ask(text, &[("a", "end all", &all), ("o", "only this", &keys)]);
+        let below = self.agents().map(|(key, _)| key);
+        let below = below.filter(|key| self.is_below(key, &keys) && !keys.contains(key));
+        let all: Vec<_> = keys.iter().chain(below).cloned().collect();
+        let mut answers = vec![("y", "yes", &keys[..])];
+        if all.len() > keys.len() {
+            answers.push(("a", "also what it started", &all));
         }
+        self.ask(format!("close {what}?"), &answers);
     }
 
-    /// One did not stop, and says why.
-    pub fn stopped(&mut self, key: &Key, now: bool, result: Result<(), String>) {
+    /// Whether it runs in a terminal elsewhere and lets nobody else end it.
+    pub fn is_out_of_hand(&self, key: &Key) -> bool {
+        self.home(key) == key && self.item(key).is_some_and(|item| item.locked)
+    }
+
+    pub fn out_of_hand(&self, key: &Key) -> String {
+        let name = self.name(key);
+        format!("\"{name}\" can only be closed in its own terminal")
+    }
+
+    /// One ended, or did not and says why.
+    pub fn stopped(&mut self, key: &Key, result: Result<(), String>) {
+        let home = self.home(key).clone();
         let Err(error) = result else {
-            self.drop_view(&self.home(key).clone());
+            self.drop_view(&home);
             return;
         };
-        self.take_back(key);
+        // Unless the user went on with something else.
+        let was_at = self.closed.take_if(|(closed, _)| *closed == home);
+        let was_at = was_at.map(|(_, screen)| screen);
+        self.take_back(key, was_at == Some(Screen::Front));
         self.refresh();
-        let text = format!("{} does not stop: {error}", self.name(key));
-        if !now {
-            self.refused.insert(key.clone(), error);
+        let row = Row::Agent(key.clone());
+        if was_at == Some(Screen::List) && self.stops().contains(&row) {
+            self.select(&row);
         }
-        // Only where keys go to the list. Elsewhere they are for a program.
-        let in_list = self.is_in_list();
-        if now || !in_list || self.question.is_some() || self.prompt.is_some() {
-            self.message = Some(text);
-        } else {
-            let key = std::slice::from_ref(key);
-            self.ask(format!("{text}. stop it anyway?"), &[("y", "yes", key)]);
-        }
+        self.message = Some(format!("\"{}\" did not close: {error}", self.name(key)));
     }
 
     pub fn name(&self, key: &Key) -> String {

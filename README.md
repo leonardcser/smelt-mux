@@ -73,10 +73,10 @@ it. There is one for each machine. It is in no list and ends with the app. A
 fresh one replaces it when another terminal ends and after five minutes, so only
 a change of your config since then may be missing in it.
 
-What you close ends: the agent, or the terminal. It asks first if the agent
-still works or a terminal runs. `y` ends it, any other key does not. An agent
-that did not stop, such as one with unsent text, comes back and says why. Close
-it again to end it anyway.
+What you close ends: the agent, or the terminal. It always asks first. `y` ends
+it whatever it does, and text you did not send is lost. Any other key does not.
+If an agent started others, `a` ends those too. A smelt that has control off can
+only be closed in its own terminal.
 
 A window follows its agent. After `/clear` or `/resume` it shows the other
 session, and a session in which nothing was said ends.
