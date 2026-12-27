@@ -47,7 +47,7 @@ const BAR: Color = Color::AnsiValue(234);
 const BADGE: Color = Color::AnsiValue(237);
 /// Behind the tab that shows.
 const RAISED: Color = Color::AnsiValue(236);
-const SELECTED: Color = Color::DarkGrey;
+const SELECTED: Color = Color::AnsiValue(238);
 const AGENT: Color = rgb(234, 179, 8);
 const WORKING: Color = rgb(217, 119, 6);
 const UNREAD: Color = rgb(155, 155, 245);
