@@ -77,8 +77,8 @@ a change of your config since then may be missing in it.
 
 What you close ends: the agent, or the terminal. It always asks first. `y` ends
 it whatever it does, and text you did not send is lost. Any other key does not.
-If an agent started others, `a` ends those too. A smelt that has control off can
-only be closed in its own terminal.
+If an agent started others, `y` ends those too and `o` only that one. A smelt
+that has control off can only be closed in its own terminal.
 
 A window follows its agent. After `/clear` or `/resume` it shows the other
 session, and a session in which nothing was said ends.
@@ -163,8 +163,7 @@ or on the number does the same.
 
 What such an agent finishes is news for the one that started it, so it does not
 call you. It does when it asks something, once you typed something else than an
-answer in it, or when the agent that started it is gone. If you end an agent that
-started others, `a` ends them all and `o` only that one.
+answer in it, or when the agent that started it is gone.
 
 The parked and the stashed ones are at the end of the list. Their section opens
 when you move into it and closes when you leave. After the last one comes the

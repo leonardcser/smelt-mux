@@ -956,16 +956,18 @@ async fn closing_a_split_window_says_how_much_ends() {
 }
 
 #[tokio::test]
-async fn an_agent_ends_alone_or_with_those_it_started() {
+async fn an_agent_ends_with_those_it_started_or_alone() {
     let mut app = app();
     app.learn(0, AGENT, started(&TEAM));
     app.show_list(Tab::Agents);
     press(&mut app, "zRggdd");
+    let question = app.question.as_ref().map(|question| &*question.text);
+    assert_eq!(question, Some("close \"a1\" and 5 sub-agents?"));
     press(&mut app, "n");
     assert_eq!(app.agents().count(), 7);
-    press(&mut app, "ddy");
+    press(&mut app, "ddo");
     assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\na6\n└─ b7\n");
-    press(&mut app, "Gkdda");
+    press(&mut app, "Gkddy");
     assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\n");
 }
 

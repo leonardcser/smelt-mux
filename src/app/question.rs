@@ -39,8 +39,8 @@ impl App {
         }
     }
 
-    /// Asks whether to end agents and terminals with their panes. `what` names
-    /// them. Whatever else they started may end too.
+    /// Asks whether to end agents and terminals with their panes, and all that
+    /// they started. `what` names them.
     pub fn ask_to_close(&mut self, what: &str, keys: Vec<Key>) {
         let mut keys: Vec<_> = keys.iter().map(|key| self.subject(key).clone()).collect();
         keys.sort();
@@ -52,12 +52,18 @@ impl App {
         }
         let below = self.agents().map(|(key, _)| key);
         let below = below.filter(|key| self.is_below(key, &keys) && !keys.contains(key));
+        let below = below.filter(|key| !self.is_out_of_hand(key));
         let all: Vec<_> = keys.iter().chain(below).cloned().collect();
-        let mut answers = vec![("y", "yes", &keys[..])];
+        let text = match all.len() - keys.len() {
+            0 => format!("close {what}?"),
+            1 => format!("close {what} and 1 sub-agent?"),
+            count => format!("close {what} and {count} sub-agents?"),
+        };
+        let mut answers = vec![("y", "yes", &all[..])];
         if all.len() > keys.len() {
-            answers.push(("a", "also what it started", &all));
+            answers.push(("o", "without sub-agents", &keys));
         }
-        self.ask(format!("close {what}?"), &answers);
+        self.ask(text, &answers);
     }
 
     /// Whether it runs in a terminal elsewhere and lets nobody else end it.
