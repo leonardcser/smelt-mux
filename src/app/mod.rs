@@ -199,7 +199,7 @@ pub struct Reading {
 }
 
 /// What is under the pointer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
     Tab(Tab),
     /// The sidebar, where it has no row to click.

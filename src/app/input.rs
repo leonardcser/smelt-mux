@@ -8,7 +8,7 @@ use crossterm::event::{
 use smelt_pty::{Snapshot, Unit};
 use smelt_term::geometry::Rect;
 use smelt_term::layout::SplitSize;
-use smelt_term::{SplitPane, Surface};
+use smelt_term::{SplitPane, Surface, WheelLatch};
 
 use super::draw::PANES;
 use super::keys::{Checkout, Command, Match, Stroke};
@@ -74,6 +74,8 @@ pub struct Pointer {
     held: Option<Held>,
     /// Where the last press was, when, and how many there were in a row.
     pressed: Option<((u16, u16), Instant, u8)>,
+    /// What the wheel scrolls.
+    wheel: WheelLatch<(Screen, Tab, Option<Hit>)>,
 }
 
 /// Where a drag goes until the button is up.
@@ -102,7 +104,10 @@ impl App {
             }
             Event::Mouse(event) => self.mouse(surface, event),
             Event::Paste(text) => self.paste(&text),
-            Event::FocusGained => self.focused = true,
+            Event::FocusGained => {
+                self.focused = true;
+                self.pointer.wheel.enter(Instant::now());
+            }
             Event::FocusLost => {
                 self.focused = false;
                 let _ = surface.cancel_split_drag();
@@ -931,6 +936,17 @@ fn last_url(text: &str) -> Option<&str> {
 /// The mouse.
 impl App {
     fn mouse(&mut self, surface: &mut Surface, event: MouseEvent) {
+        let hit = self.hits.hit(event.column, event.row).cloned();
+        let over = || {
+            let hit = match hit.clone() {
+                Some(Hit::Row(_) | Hit::Fold(_) | Hit::Found(_)) => Some(Hit::Sidebar),
+                hit => hit,
+            };
+            (self.screen, self.tab, hit)
+        };
+        if !self.pointer.wheel.admits(&event, Instant::now(), over) {
+            return;
+        }
         if let Some(response) = surface.handle_mouse(event) {
             if response.ended() && response.changed {
                 self.keep_sidebar();
@@ -948,7 +964,6 @@ impl App {
             }
             return;
         }
-        let hit = self.hits.hit(event.column, event.row).cloned();
         self.hovered = hit.clone();
         let Some(hit) = hit else { return };
         let pressed = matches!(event.kind, MouseEventKind::Down(MouseButton::Left));

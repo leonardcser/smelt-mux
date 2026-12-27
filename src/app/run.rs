@@ -107,6 +107,7 @@ async fn show<W: Write>(
     told: &mut UnboundedReceiver<Msg>,
 ) -> Result<()> {
     let mut surface = Surface::default();
+    app.input(&mut surface, Event::FocusGained);
     let mut drawn = Instant::now();
     let mut has_output = true;
     loop {

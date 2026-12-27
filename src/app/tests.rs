@@ -724,6 +724,37 @@ fn a_click_beside_the_rows_of_the_sidebar_stops_typing() {
 }
 
 #[test]
+fn the_rest_of_a_scroll_stays_out_of_what_shows_next() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4"]));
+    let mouse = |app: &mut App, kind| {
+        app.hits.clear();
+        let hit = match app.screen {
+            Screen::List => Hit::Sidebar,
+            Screen::Front => Hit::Pane(key(app, AGENT, "a1")),
+        };
+        app.hits.record(Rect::new(0, 0, 20, 10), hit);
+        let event = MouseEvent {
+            kind,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.input(&mut Surface::default(), Event::Mouse(event));
+    };
+    app.open(&key(&app, AGENT, "a1"));
+    mouse(&mut app, MouseEventKind::ScrollDown);
+    app.show_list(Tab::Agents);
+    assert_eq!(list(&app), ">a1 a2 a3 a4");
+    mouse(&mut app, MouseEventKind::ScrollDown);
+    assert_eq!(list(&app), ">a1 a2 a3 a4");
+    // The fingers are down again.
+    mouse(&mut app, MouseEventKind::Moved);
+    mouse(&mut app, MouseEventKind::ScrollDown);
+    assert_eq!(list(&app), "a1 >a2 a3 a4");
+}
+
+#[test]
 fn the_last_project_is_the_one_that_was_in_front_before() {
     let mut app = app();
     let agents = [("a1", "/p"), ("a2", "/p"), ("b1", "/q"), ("c1", "/r")];
