@@ -107,6 +107,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "assert-json-diff"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -377,6 +387,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "deadpool"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0be2b1d1d6ec8d846f05e137292d0b89133caf95ef33695424c09568bdd39b1b"
+dependencies = [
+ "deadpool-runtime",
+ "lazy_static",
+ "num_cpus",
+ "tokio",
+]
+
+[[package]]
+name = "deadpool-runtime"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -489,12 +517,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -502,6 +546,17 @@ name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-executor"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
+dependencies = [
+ "futures-core",
+ "futures-task",
+ "futures-util",
+]
 
 [[package]]
 name = "futures-io"
@@ -538,9 +593,13 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
+ "futures-io",
  "futures-macro",
+ "futures-sink",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -666,6 +725,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -688,6 +753,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -917,6 +983,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1041,6 +1113,16 @@ checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
 dependencies = [
  "memchr",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
 ]
 
 [[package]]
@@ -1230,6 +1312,18 @@ checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -1619,7 +1713,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smelt-ansi"
 version = "0.6.0"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "smelt-style",
 ]
@@ -1627,7 +1721,7 @@ dependencies = [
 [[package]]
 name = "smelt-control"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "libc",
  "notify",
@@ -1645,7 +1739,7 @@ dependencies = [
 [[package]]
 name = "smelt-http"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "idna_adapter",
  "reqwest",
@@ -1657,7 +1751,7 @@ dependencies = [
 [[package]]
 name = "smelt-jsonrpc"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1688,12 +1782,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "wiremock",
 ]
 
 [[package]]
 name = "smelt-paths"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "dirs",
  "libc",
@@ -1703,7 +1798,7 @@ dependencies = [
 [[package]]
 name = "smelt-protocol"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1716,7 +1811,7 @@ dependencies = [
 [[package]]
 name = "smelt-pty"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "alacritty_terminal",
  "crossterm",
@@ -1730,7 +1825,7 @@ dependencies = [
 [[package]]
 name = "smelt-style"
 version = "0.7.0"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -1739,7 +1834,7 @@ dependencies = [
 [[package]]
 name = "smelt-term"
 version = "0.11.1"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "crossterm",
  "libc",
@@ -1751,7 +1846,7 @@ dependencies = [
 [[package]]
 name = "smelt-text"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "similar",
  "smelt-style",
@@ -1761,7 +1856,7 @@ dependencies = [
 [[package]]
 name = "smelt-upgrade"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "reqwest",
  "sha2",
@@ -1772,7 +1867,7 @@ dependencies = [
 [[package]]
 name = "smelt-worktree"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#044befc8b9c57c0826c228e10b4a0dfe53c7c42e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
 dependencies = [
  "sha2",
  "smelt-paths",
@@ -2543,6 +2638,29 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+
+[[package]]
+name = "wiremock"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08db1edfb05d9b3c1542e521aea074442088292f00b5f28e435c714a98f85031"
+dependencies = [
+ "assert-json-diff",
+ "base64 0.22.1",
+ "deadpool",
+ "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "log",
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
 
 [[package]]
 name = "wrapcenum-derive"

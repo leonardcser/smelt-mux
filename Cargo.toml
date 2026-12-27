@@ -26,6 +26,7 @@ toml = "1.2.3"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+wiremock = "0.6.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nvml-wrapper = "0.13.0"

@@ -89,7 +89,9 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
         }
         tokio::spawn(add_up(at, station.machine.clone(), tell.clone()));
         if auto_update {
-            tokio::spawn(update::keep(station.machine.clone()));
+            let tell = tell.clone();
+            let tell = move |error| drop(tell.send(Msg::Say(error)));
+            tokio::spawn(update::keep(station.machine.clone(), tell));
         }
     }
     if let Some((here, others)) = app.stations.split_first() {
