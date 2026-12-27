@@ -723,6 +723,7 @@ impl App {
             KeyCode::Char('c') if ctrl => self.leave_finder(),
             KeyCode::Enter => self.accept(),
             KeyCode::Char('y') if ctrl => self.copy_found(),
+            KeyCode::Char('t') if ctrl => self.start_in_found(),
             KeyCode::Up => finder.step(-1),
             KeyCode::Down => finder.step(1),
             KeyCode::Char('p' | 'k') if ctrl => finder.step(-1),

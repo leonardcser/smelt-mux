@@ -111,7 +111,7 @@ pub enum News {
 }
 
 /// An agent or a terminal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Item {
     pub id: String,
     /// What it is about, in a few words.
@@ -140,6 +140,17 @@ pub struct Item {
     pub unused: bool,
     /// The address of the agent that started it.
     pub started_by: Option<String>,
+    /// What an agent thinks with.
+    pub model: Option<Model>,
+}
+
+/// A model, and how hard it thinks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// As its provider calls it, as in `claude-opus-5-6`.
+    pub name: String,
+    /// Empty if it is not known.
+    pub effort: String,
 }
 
 impl Item {
@@ -152,13 +163,14 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
     Working,
     /// It waits for something it started, and then goes on by itself.
     Waiting,
     /// It waits for the user.
     NeedsYou,
+    #[default]
     Idle,
     /// Its whole task is done.
     Completed,

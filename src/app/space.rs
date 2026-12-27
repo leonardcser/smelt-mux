@@ -129,13 +129,13 @@ impl Space {
     }
 
     /// Adds a window after the active one, or at the end.
-    pub fn add(&mut self, pane: Pane, at_end: bool) -> usize {
+    pub fn add(&mut self, window: impl Into<Window>, at_end: bool) -> usize {
         let index = if at_end || self.windows.is_empty() {
             self.windows.len()
         } else {
             self.active + 1
         };
-        self.insert(index, Window::new(pane));
+        self.insert(index, window.into());
         index
     }
 
@@ -227,6 +227,18 @@ impl Space {
         }
     }
 
+    /// Takes out the window of `key`, or only its pane if the window has others.
+    pub fn take(&mut self, key: &Key) -> Option<Window> {
+        let index = self.position(key)?;
+        let window = &self.windows[index];
+        let taken = match window.panes {
+            Node::Pane(_) => window.clone(),
+            Node::Split(..) => window.panes.find(key)?.clone().into(),
+        };
+        self.remove(key);
+        Some(taken)
+    }
+
     /// Gives the focused pane a window of its own.
     pub fn break_out(&mut self) {
         let Some(window) = self.window_mut() else {
@@ -263,8 +275,8 @@ impl Space {
     }
 }
 
-impl Window {
-    fn new(pane: Pane) -> Self {
+impl From<Pane> for Window {
+    fn from(pane: Pane) -> Self {
         Self {
             name: None,
             focus: pane.key.clone(),
@@ -272,7 +284,9 @@ impl Window {
             zoomed: false,
         }
     }
+}
 
+impl Window {
     /// Shows `pane` beside the focused one, and focuses it.
     pub fn split(&mut self, axis: Axis, pane: Pane) {
         let key = pane.key.clone();

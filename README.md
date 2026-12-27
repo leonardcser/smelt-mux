@@ -120,6 +120,18 @@ The mark of an agent says how it is:
 | grey `○`   | It is done                                                   |
 | `✓`        | Its whole task is done                                       |
 
+The end of a row says what the agent thinks with: `o56h` is Opus 5.6 at high
+effort. The last letter is the effort, in the color it has in smelt: `l`, `m`,
+`h`, `x` for xhigh, `!` for max and `u` for ultra.
+
+An agent that goes to another project takes its window along, and you with it if
+you look at it. From a split only its own pane goes.
+
+The finder puts the places first that you go to often and lately. A project comes
+before its agents, but an agent comes first when you type words of its title.
+`enter` goes to what is open there, or else opens a terminal. `C-t` always opens
+a new one.
+
 In the finder, `esc` stops typing. The keys of the list then work on what is
 selected: `y` copies its path, `a` starts an agent there. `i` types again, and
 `esc` goes back. `C-y` copies the path while you type.

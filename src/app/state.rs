@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::space::{Key, Space};
+use super::visits::Visits;
 use crate::source::{Item, State as Doing};
 use crate::terminal::state_dir;
 
@@ -24,6 +25,7 @@ pub struct Saved {
     since_ms: u64,
     /// The width of the list.
     pub sidebar: u16,
+    pub visits: Visits,
 }
 
 /// What the user thinks of an agent.
@@ -102,6 +104,7 @@ impl Default for Saved {
             unfolded: BTreeSet::new(),
             since_ms: now_ms(),
             sidebar: 48,
+            visits: Visits::default(),
         }
     }
 }
@@ -281,21 +284,10 @@ mod tests {
         };
         let item = |state, since_ms, finished_at_ms| Item {
             id: "a".into(),
-            name: String::new(),
-            project: String::new(),
-            cwd: String::new(),
-            branch: String::new(),
-            worktree: String::new(),
             state,
             since_ms,
-            created_at_ms: 0,
             finished_at_ms,
-            watched: false,
-            background: false,
-            stays: false,
-            process: None,
-            unused: false,
-            started_by: None,
+            ..Item::default()
         };
         let old = item(Doing::Idle, 90, Some(90));
         assert!(!saved.status(&key, &old).unread);

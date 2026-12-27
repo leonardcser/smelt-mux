@@ -9,7 +9,7 @@ use super::space::{Direction, Key, Pane, Space};
 use super::state::now_ms;
 use super::{App, Msg};
 use crate::places;
-use crate::source::{Item, Kind, New, Size, State};
+use crate::source::{Item, Kind, New, Size};
 
 /// Starts the ID of one that has none yet.
 const STARTING: &str = "starting-";
@@ -148,16 +148,10 @@ impl App {
             cwd: cwd.to_owned(),
             branch: of_other(|item| &item.branch),
             worktree: of_other(|item| &item.worktree),
-            state: State::Idle,
             since_ms: now,
             created_at_ms: now,
-            finished_at_ms: None,
-            watched: false,
-            background: false,
-            stays: false,
-            process: None,
             unused: true,
-            started_by: None,
+            ..Item::default()
         };
         self.expected.insert(key.clone(), item);
     }
@@ -215,7 +209,7 @@ impl App {
             self.guessed.insert(key.clone());
             self.guess_project(&key.machine, cwd)
         });
-        self.add_pane(&project, pane, at_end);
+        self.place(&project, pane, at_end);
     }
 
     /// The project that a directory is most likely in.
@@ -286,29 +280,39 @@ impl App {
     /// Moves one to its project once that is known, if it is another one than
     /// it seemed.
     pub fn correct_guess(&mut self, key: &Key) {
+        if self.items.contains_key(key) && self.guessed.remove(key) {
+            self.move_to_project(key);
+        }
+    }
+
+    /// Moves the window of an agent or a terminal to the project it works in, or
+    /// only its pane if the window has others. Who looks at it goes along.
+    pub fn move_to_project(&mut self, key: &Key) {
         let Some(item) = self.items.get(key).cloned() else {
             return;
         };
-        if !self.guessed.remove(key) {
-            return;
-        }
+        let home = self.home(key).clone();
         let mut spaces = self.saved.spaces.iter();
-        let Some(at) = spaces.position(|space| space.position(key).is_some()) else {
+        let Some(at) = spaces.position(|space| space.position(&home).is_some()) else {
             return;
         };
-        let space = &self.saved.spaces[at];
-        if space.is(&key.machine, &item.project) {
+        let space = &mut self.saved.spaces[at];
+        if space.is(&home.machine, &item.project) {
             return;
         }
-        let in_front = at + 1 == self.saved.spaces.len()
-            && space.window().is_some_and(|window| window.focus == *key);
-        self.saved.spaces[at].remove(key);
+        let is_focus = space.window().is_some_and(|window| window.focus == home);
+        let Some(mut window) = space.take(&home) else {
+            return;
+        };
+        for pane in window.panes.all_mut() {
+            pane.cwd.clone_from(&item.cwd);
+        }
+        let in_front = is_focus && at + 1 == self.saved.spaces.len();
         self.saved.spaces.retain(|space| !space.windows.is_empty());
-        if let Some(at) = self.add_window(key)
-            && in_front
-        {
+        let at = self.place(&item.project, window, true);
+        if in_front {
             let mut space = self.saved.spaces.remove(at);
-            if let Some(window) = space.position(key) {
+            if let Some(window) = space.position(&home) {
                 space.select(window);
             }
             self.saved.spaces.push(space);

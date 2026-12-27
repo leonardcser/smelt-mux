@@ -18,11 +18,7 @@ pub fn print(find: &Find) -> Result<()> {
     let mut printed = String::new();
     let places = search(find, &home, MOST);
     for path in &places {
-        match path.strip_prefix(&home) {
-            Ok(rest) if rest.as_os_str().is_empty() => printed.push('~'),
-            Ok(rest) => printed.push_str(&format!("~/{}", rest.display())),
-            Err(_) => printed.push_str(&path.display().to_string()),
-        }
+        printed.push_str(&shorten(path, &home));
         printed.push('\n');
     }
     write(&printed)?;
@@ -144,6 +140,16 @@ pub fn expand(path: &str, home: &Path) -> PathBuf {
     match Path::new(path).strip_prefix("~") {
         Ok(rest) => home.join(rest),
         Err(_) => path.into(),
+    }
+}
+
+/// `path` with a `~` for the home directory at its start.
+pub fn shorten(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(_) if home.as_os_str().is_empty() => path.display().to_string(),
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
     }
 }
 

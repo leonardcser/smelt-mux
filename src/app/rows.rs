@@ -217,7 +217,6 @@ pub fn spaces(spaces: &[Space], machines: &[&str]) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::State;
 
     #[test]
     fn agents_are_grouped_by_project_and_the_quiet_ones_come_last() {
@@ -231,19 +230,9 @@ mod tests {
                 id: id.into(),
                 name: id.into(),
                 project: project.into(),
-                cwd: String::new(),
                 branch: format!("{id}-branch"),
                 worktree: worktree.into(),
-                state: State::Idle,
-                since_ms: 0,
-                created_at_ms: 0,
-                finished_at_ms: None,
-                watched: false,
-                background: false,
-                stays: false,
-                process: None,
-                unused: false,
-                started_by: None,
+                ..Item::default()
             };
             (key, item)
         };

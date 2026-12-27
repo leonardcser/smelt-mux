@@ -93,18 +93,7 @@ fn items(ids: &[&str]) -> News {
         // The first letter names the project.
         project: id[..1].into(),
         cwd: format!("/{id}"),
-        branch: String::new(),
-        worktree: String::new(),
-        state: State::Idle,
-        since_ms: 0,
-        created_at_ms: 0,
-        finished_at_ms: None,
-        watched: false,
-        background: false,
-        stays: false,
-        process: None,
-        unused: false,
-        started_by: None,
+        ..Item::default()
     };
     News::Items(ids.iter().map(item).collect())
 }
@@ -900,4 +889,121 @@ async fn an_agent_ends_alone_or_with_those_it_started() {
     assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\na6\n└─ b7\n");
     press(&mut app, "Gkdda");
     assert_eq!(tree(&app), "a2\na3\n├─ a4\n└─ a5\n");
+}
+
+/// Agents that work in these directories, each named after its project.
+fn working_in(agents: &[(&str, &str)]) -> News {
+    let ids: Vec<_> = agents.iter().map(|(id, _)| *id).collect();
+    let News::Items(mut news) = items(&ids) else {
+        unreachable!()
+    };
+    for (item, (_, cwd)) in news.iter_mut().zip(agents) {
+        item.cwd = (*cwd).into();
+        item.project = cwd.rsplit('/').next().unwrap().into();
+    }
+    News::Items(news)
+}
+
+#[test]
+fn a_window_goes_to_the_project_that_its_agent_goes_to() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a3"]));
+    app.learn(0, AGENT, items(&["a1", "a2"]));
+    let [first, second] = ["a1", "a2"].map(|id| key(&app, AGENT, id));
+    app.open(&second);
+    app.open(&first);
+    app.command(&Command::RenameWindow);
+    press(&mut app, "x");
+    app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
+
+    // The one that nobody looks at goes alone.
+    app.learn(0, AGENT, working_in(&[("a1", "/a"), ("a2", "/b")]));
+    assert_eq!(show(&app), "b[a2] a[a3 a1]");
+    assert_eq!(app.target(), Some(first.clone()));
+    // The one in front takes its user along, and keeps its name.
+    app.learn(0, AGENT, working_in(&[("a1", "/b"), ("a2", "/b")]));
+    assert_eq!(show(&app), "a[a3] b[a2 a1]");
+    assert_eq!(app.target(), Some(first.clone()));
+    let window = app.space().unwrap().window().unwrap();
+    assert_eq!(app.window_name(window), "x");
+
+    // Only its own pane leaves a split.
+    let beside = Pane {
+        key: key(&app, TERMINAL, "a3"),
+        cwd: "/a".into(),
+        name: String::new(),
+    };
+    app.saved.spaces.remove(0);
+    let window = app.space_mut().unwrap().window_mut().unwrap();
+    window.split(Axis::Horizontal, beside);
+    window.focus = first.clone();
+    app.learn(0, AGENT, working_in(&[("a1", "/c"), ("a2", "/b")]));
+    assert_eq!(show(&app), "b[a2 a3] c[a1]");
+    assert_eq!(app.target(), Some(first));
+}
+
+#[tokio::test]
+async fn the_finder_offers_each_place_once_and_before_its_agents() {
+    let mut app = app();
+    app.learn(0, TERMINAL, machine_news("1"));
+    let places = [
+        "~/dev",
+        "~/dev/web",
+        "~/dev/web/docs",
+        "~/dev/api",
+        "~/dev/old",
+    ];
+    app.stations[0].places = places.map(str::to_owned).into();
+    let agents = [("fix-api", "/home/dev/web"), ("tests", "/home/dev/api")];
+    app.learn(0, AGENT, working_in(&agents));
+    app.open(&key(&app, AGENT, "fix-api"));
+
+    let find = |app: &mut App, query: &str| -> Vec<String> {
+        app.command(&Command::Find);
+        press(app, query);
+        let finder = app.finder.as_ref().unwrap();
+        let found = (0..finder.found.len()).map(|row| finder.at(row).unwrap().text.clone());
+        let found = found.collect();
+        app.leave_finder();
+        found
+    };
+    let web = ["~/dev/web", "web  fix-api", "~/dev/web/docs"];
+    assert_eq!(find(&mut app, "web"), web);
+    let api = ["web  fix-api", "~/dev/api", "api  tests"];
+    assert_eq!(find(&mut app, "api"), api);
+    // What is used comes first, but not where the user is.
+    assert_eq!(find(&mut app, "")[0], "~/dev/api");
+
+    app.saved
+        .visits
+        .add(&app.stations[0].machine.name, "~/dev/old".into(), 1);
+    assert_eq!(find(&mut app, "dev")[2], "~/dev/old");
+
+    app.command(&Command::Find);
+    press(&mut app, "web");
+    app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
+    assert_eq!(show(&app), "web[fix-api]");
+    app.command(&Command::Find);
+    press(&mut app, "web");
+    let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    app.input(&mut Surface::default(), Event::Key(ctrl_t));
+    let new = starting(&app);
+    assert_eq!(show(&app), format!("web[fix-api {}]", new.id));
+    assert_eq!(app.cwd(&new), Some("/home/dev/web"));
+}
+
+#[test]
+fn a_selected_window_stays_selected_when_projects_come_and_go() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["b1", "c1"]));
+    app.show_list(Tab::Projects);
+    let window = key(&app, TERMINAL, "c1");
+    let is_it =
+        |row: &&Row| matches!(row, Row::Window(..)) && app.row_key(row).as_ref() == Some(&window);
+    let row = app.rows.iter().find(is_it).cloned().unwrap();
+    app.select(&row);
+    app.learn(0, TERMINAL, items(&["a1", "b1", "c1"]));
+    assert_eq!(app.target(), Some(window.clone()));
+    app.learn(0, TERMINAL, items(&["c1"]));
+    assert_eq!(app.target(), Some(window));
 }

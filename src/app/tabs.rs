@@ -61,7 +61,29 @@ impl App {
         }
     }
 
-    fn spot(&self, row: &Row) -> Option<Spotted> {
+    /// The row at the cursor, wherever its window or project is by now.
+    pub fn rested_row(&self) -> Option<Row> {
+        let row = self.rows.get(self.cursor)?;
+        let place = |spotted: &Spotted| {
+            let mut spaces = self.saved.spaces.iter();
+            match &spotted.key {
+                Some(key) => {
+                    let mut found = spaces.enumerate();
+                    found.find_map(|(at, space)| Some(Row::Window(at, space.position(key)?)))
+                }
+                None => {
+                    let is = |space: &Space| space.is(&spotted.machine, &spotted.project);
+                    spaces.position(is).map(Row::Space)
+                }
+            }
+        };
+        match row {
+            Row::Space(_) | Row::Window(..) => place(self.rested.as_ref()?),
+            _ => Some(row.clone()),
+        }
+    }
+
+    pub fn spot(&self, row: &Row) -> Option<Spotted> {
         let (key, machine, project) = match row {
             Row::Agent(key) => (self.row_key(row), &key.machine, &self.item(key)?.project),
             Row::Space(at) => {

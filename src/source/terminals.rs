@@ -314,17 +314,11 @@ fn item(record: Record) -> Item {
         name: name.unwrap_or_else(|| SHELL.into()),
         project: record.project,
         cwd: record.cwd,
-        branch: String::new(),
-        worktree: String::new(),
         state: record.exit.map_or(State::Idle, State::Ended),
         since_ms: record.created_at_ms,
         created_at_ms: record.created_at_ms,
-        finished_at_ms: None,
-        watched: false,
-        background: false,
         stays: !record.command.is_empty(),
         process: record.process,
-        unused: false,
-        started_by: None,
+        ..Item::default()
     }
 }

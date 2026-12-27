@@ -23,7 +23,7 @@ use super::space::{Key, Space, Window};
 use super::state::{Status, now_ms};
 use super::{App, Ask, Hit, Link, Screen, Station};
 use crate::places;
-use crate::source::{Item, State};
+use crate::source::{Item, Model, State};
 
 pub const LIST: PaintId = PaintId(1);
 pub const PREVIEW: PaintId = PaintId(2);
@@ -54,6 +54,18 @@ const UNREAD: Color = rgb(155, 155, 245);
 const WORKTREE: Color = rgb(170, 100, 30);
 const COST: Color = rgb(74, 170, 110);
 const MATCH: Color = rgb(255, 140, 0);
+
+// The efforts of a model, in the colors of smelt.
+const LOW: Color = Color::AnsiValue(75);
+const MEDIUM: Color = Color::AnsiValue(214);
+const HIGH: Color = Color::AnsiValue(203);
+const MAX: Color = Color::AnsiValue(196);
+const ULTRA: Color = Color::AnsiValue(201);
+
+/// The narrowest list that has room for the models of the agents.
+const MODELS_FROM: u16 = 32;
+/// The cells for one, `o56h`.
+const MODEL: u16 = 4;
 
 /// The cells that the name of a window may take on the status line.
 const WINDOW: u16 = 20;
@@ -657,6 +669,7 @@ impl Painter<'_> {
         } else if let Some(finder) = &app.finder {
             if finder.typing {
                 hint("enter", "open");
+                hint("C-t", "new terminal");
                 hint("esc", "normal");
             } else {
                 hint(
@@ -890,6 +903,26 @@ impl App {
         };
         let end = slice.width().saturating_sub(5);
         slice.put_str(end + 4 - display_width(&age).min(4), row, &age, dim);
+        let end = match &item.model {
+            Some(model) if slice.width() >= MODELS_FROM => {
+                let (name, effort, color) = short_model(model);
+                let color = if status.stashed && !selected {
+                    DIM
+                } else {
+                    color
+                };
+                let quiet = match selected {
+                    true => fg(Color::AnsiValue(250)).bg(SELECTED),
+                    false => fg(DIM),
+                };
+                let width = display_width(&name) + display_width(&effort);
+                let col = (end - 1).saturating_sub(width);
+                let col = slice.put_str(col, row, &name, quiet);
+                slice.put_str(col, row, &effort, quiet.fg(color));
+                end - MODEL - 2
+            }
+            _ => end,
+        };
 
         // It may hang below one of another project.
         let above = twig.parent.and_then(|parent| {
@@ -1021,6 +1054,45 @@ fn glyph(item: &Item, status: Status, selected: bool) -> (char, Color) {
     (glyph, color)
 }
 
+/// A model in a few characters: the letter and version of its name, and then the
+/// first letter of its effort in a color of its own. `claude-opus-5-6` at `high`
+/// is `o56h`, and `!` stands for the most.
+fn short_model(model: &Model) -> (String, String, Color) {
+    let name = model.name.rsplit('/').next().unwrap_or_default();
+    let (mut letter, mut version) = (None, String::new());
+    for word in name.split(['-', '_', ' ']).filter(|word| *word != "claude") {
+        let number = match word.chars().next() {
+            Some(first) if first.is_alphabetic() && letter.is_none() => {
+                letter = Some(first.to_ascii_lowercase());
+                word.trim_start_matches(char::is_alphabetic)
+            }
+            _ => word,
+        };
+        let digits = number.split(|c: char| !c.is_ascii_digit() && c != '.');
+        let digits = digits.map(|part| part.replace('.', "")).next();
+        // A long one is a date.
+        version.extend(digits.filter(|digits| digits.len() < 3));
+    }
+    version.truncate(2);
+    let (effort, color) = match &*model.effort {
+        "off" => ("", QUIET),
+        "max" => ("!", MAX),
+        effort => {
+            let color = match effort {
+                "low" => LOW,
+                "medium" => MEDIUM,
+                "high" => HIGH,
+                "xhigh" => MAX,
+                "ultra" => ULTRA,
+                _ => QUIET,
+            };
+            (effort.get(..1).unwrap_or_default(), color)
+        }
+    };
+    let letter = letter.map(String::from).unwrap_or_default();
+    (letter + &version, effort.into(), color)
+}
+
 /// How busy a machine is, after its name in at least `width` cells. The numbers
 /// take the same room whatever they are.
 fn load(station: &Station, width: u16) -> Vec<(String, Style)> {
@@ -1121,5 +1193,28 @@ fn age(at_ms: u64) -> String {
         60..3_600 => format!("{}m", seconds / 60),
         3_600..86_400 => format!("{}h", seconds / 3_600),
         _ => format!("{}d", seconds / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_is_a_letter_its_version_and_its_effort() {
+        let short = |name: &str, effort: &str| {
+            let (name, effort, _) = short_model(&Model {
+                name: name.into(),
+                effort: effort.into(),
+            });
+            name + &effort
+        };
+        assert_eq!(short("claude-opus-5-6[1m]", "high"), "o56h");
+        assert_eq!(short("claude-haiku-4-5-20251001", "low"), "h45l");
+        assert_eq!(short("claude-3-5-sonnet-20241022", "off"), "s35");
+        assert_eq!(short("claude-code/opus", "medium"), "om");
+        assert_eq!(short("codex/gpt-6.3-astra", "xhigh"), "g63x");
+        assert_eq!(short("openrouter/qwen/qwen3-coder-480b", "max"), "q3!");
+        assert_eq!(short("gpt-4o", ""), "g4");
     }
 }

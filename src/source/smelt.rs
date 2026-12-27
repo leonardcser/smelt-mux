@@ -11,7 +11,7 @@ use smelt_pty::{Command, Terminal};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::ready::{Ready, Waits};
-use super::{Events, Item, Kind, Later, New, News, Plan, Size, Source, State};
+use super::{Events, Item, Kind, Later, Model, New, News, Plan, Size, Source, State};
 use crate::machine::Machine;
 
 /// How long to wait before asking a machine again that did not answer.
@@ -206,6 +206,7 @@ impl Smelt {
 fn item(status: &PublicStatus) -> Item {
     let report = &status.report;
     let (session, activity) = (&report.session, &report.activity);
+    let model = session.resolved_model.as_ref().or(session.model.as_ref());
     Item {
         id: session.id.clone(),
         name: session.slug.clone().unwrap_or_else(|| NEW.into()),
@@ -234,6 +235,10 @@ fn item(status: &PublicStatus) -> Item {
         stays: false,
         process: report.window,
         started_by: session.started_by.clone(),
+        model: model.map(|name| Model {
+            name: name.clone(),
+            effort: session.reasoning.clone().unwrap_or_default(),
+        }),
         unused: activity.history_count == 0 && activity.queued == 0 && activity.turn.is_none(),
     }
 }
@@ -246,21 +251,7 @@ mod tests {
     fn a_session_that_restarts_stays_and_one_that_ends_goes() {
         let session = |id: &str| Item {
             id: id.into(),
-            name: String::new(),
-            project: String::new(),
-            cwd: String::new(),
-            branch: String::new(),
-            worktree: String::new(),
-            state: State::Idle,
-            since_ms: 0,
-            created_at_ms: 0,
-            finished_at_ms: None,
-            watched: false,
-            background: false,
-            stays: false,
-            process: None,
-            unused: false,
-            started_by: None,
+            ..Item::default()
         };
         let start = Instant::now();
         let mut running = Running::default();

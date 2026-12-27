@@ -23,6 +23,7 @@ mod tree;
 mod typing;
 mod usage;
 mod views;
+mod visits;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -47,11 +48,11 @@ use crate::report::Builds;
 use crate::source::{Item, Kind, New, News, Source, sources};
 
 use changes::Change;
-use finder::{Candidate, Finder, Place};
+use finder::{Finder, Place};
 use keys::{Checkout, Job, Keymap, Stroke};
 use question::Question;
 use rows::{Entry, Row, Section, Tab, Twig};
-use space::{Key, Pane, Space};
+use space::{Key, Pane, Space, Window};
 use start::{Beginning, Launch, Spot};
 use state::{Marked, Saved};
 use tabs::Spotted;
@@ -215,6 +216,8 @@ pub struct App {
     pub top: usize,
     /// The other end of a selection of several rows.
     pub anchor: Option<usize>,
+    /// What the row at the cursor shows. The places of windows change.
+    rested: Option<Spotted>,
     /// What the user was at when they last went to another tab.
     at: Option<Spotted>,
     /// What was selected in each tab.
@@ -355,6 +358,7 @@ impl App {
             cursor: 0,
             top: 0,
             anchor: None,
+            rested: None,
             at: None,
             left: HashMap::new(),
             landed: None,
@@ -540,20 +544,7 @@ impl App {
     /// The machine and directory of what is selected or in front.
     fn directory(&self) -> Option<(String, String)> {
         if self.finder.is_some() {
-            return match self.found_place()? {
-                Place::Directory { machine, path } => {
-                    let home = &self.station(&machine)?.home;
-                    // One that has not said where its home is keeps the `~`.
-                    let home = if home.is_empty() { "~" } else { home };
-                    let path = places::expand(&path, home.as_ref());
-                    Some((machine, path.display().to_string()))
-                }
-                _ => {
-                    let key = self.target()?;
-                    let cwd = self.cwd(&key)?.to_owned();
-                    Some((key.machine, cwd))
-                }
-            };
+            return self.found_directory();
         }
         let key = self.target().or_else(|| {
             let window = self.space()?.window()?;
@@ -659,7 +650,15 @@ impl App {
             let mut known = known.chain(stopped);
             known.any(is)
         });
+        let before = |key| self.items.get(key).map(|item| &item.project);
+        let moved = told.iter().filter(|(key, item)| {
+            self.is_agent(key) && before(key).is_none_or(|before| *before != item.project)
+        });
+        let moved: Vec<_> = moved.map(|(key, _)| key.clone()).collect();
         self.items.extend(told);
+        for key in &moved {
+            self.move_to_project(key);
+        }
         let guessed: Vec<_> = self.guessed.iter().cloned().collect();
         for key in &guessed {
             self.correct_guess(key);
@@ -729,21 +728,24 @@ impl App {
             cwd: item.cwd.clone(),
             name: item.label(),
         };
-        Some(self.add_pane(&item.project.clone(), pane, true))
+        Some(self.place(&item.project.clone(), pane, true))
     }
 
-    /// Adds a window with `pane` to a project, and returns where that is.
-    fn add_pane(&mut self, project: &str, pane: Pane, at_end: bool) -> usize {
-        let machine = pane.key.machine.clone();
+    /// Adds a window to a project, and returns where that is.
+    fn place(&mut self, project: &str, window: impl Into<Window>, at_end: bool) -> usize {
+        let window = window.into();
+        let machine = window.focus.machine.clone();
         let mut spaces = self.saved.spaces.iter();
         let known = spaces.position(|space| space.is(&machine, project));
         let at = known.unwrap_or_else(|| {
             // At the start, as the one at the end is in front.
-            let space = Space::new(&machine, project, &pane.cwd);
+            let pane = window.panes.find(&window.focus);
+            let dir = pane.map_or("", |pane| &pane.cwd);
+            let space = Space::new(&machine, project, dir);
             self.saved.spaces.insert(0, space);
             0
         });
-        self.saved.spaces[at].add(pane, at_end);
+        self.saved.spaces[at].add(window, at_end);
         self.unsaved = true;
         at
     }
@@ -927,11 +929,12 @@ impl App {
         self.twigs = self.twigs(&self.rows);
         let at = self.rows.iter().position(|it| Some(it) == row);
         self.cursor = at.unwrap_or(0);
+        self.rested = self.rows.get(self.cursor).and_then(|row| self.spot(row));
     }
 
     /// Makes the rows again, and keeps what is selected.
     pub fn refresh(&mut self) {
-        let selected = self.rows.get(self.cursor).cloned();
+        let selected = self.rested_row();
         let stops = self.stops();
         let kept = selected.filter(|row| stops.contains(row));
         if kept.is_none() {
@@ -975,6 +978,9 @@ impl App {
     /// Puts an open project in front.
     fn go(&mut self, space: usize) {
         if space < self.saved.spaces.len() {
+            if self.screen != Screen::Front || space + 1 < self.saved.spaces.len() {
+                self.count_visit(space);
+            }
             let space = self.saved.spaces.remove(space);
             self.saved.spaces.push(space);
             self.unsaved = true;
@@ -1235,123 +1241,6 @@ impl App {
         move |event| {
             let _ = tell.send(Msg::View(event));
         }
-    }
-}
-
-/// The finder.
-impl App {
-    fn start_finder(&mut self) {
-        let over_front = self.screen == Screen::Front;
-        if over_front || self.tab == Tab::Usage {
-            self.show_list(Tab::Agents);
-        }
-        self.typing = false;
-        self.anchor = None;
-        self.finder = Some(Finder::new(self.candidates(), over_front));
-        for at in 0..self.stations.len() {
-            self.look_around(at);
-        }
-    }
-
-    /// Asks a machine for its directories.
-    fn look_around(&self, at: usize) {
-        let machine = self.stations[at].machine.clone();
-        let (find, tell) = (self.find.clone(), self.tell.clone());
-        tokio::spawn(async move {
-            if let Ok(places) = places::of(&machine, &find).await {
-                let _ = tell.send(Msg::Places(at, places));
-            }
-        });
-    }
-
-    fn leave_finder(&mut self) {
-        if self.finder.take().is_some_and(|finder| finder.over_front) {
-            self.show_front();
-        }
-    }
-
-    fn offer_places(&mut self) {
-        if let Some(mut finder) = self.finder.take() {
-            finder.offer(self.candidates());
-            self.finder = Some(finder);
-        }
-    }
-
-    fn candidates(&self) -> Vec<Candidate> {
-        let prefix = |machine: &str| match self.station(machine).and_then(|at| at.color) {
-            Some(_) => format!("{machine}:"),
-            None => String::new(),
-        };
-        let agents = self.agents().map(|(key, item)| {
-            let status = self.status(key, item);
-            let label = item.label();
-            Candidate {
-                text: format!("{}{}  {label}", prefix(&key.machine), item.project),
-                near: if status.calls() { 72 } else { 54 },
-                place: Place::Agent(key.clone()),
-            }
-        });
-        let last = self.saved.spaces.len().saturating_sub(1);
-        let spaces = self.saved.spaces.iter().enumerate().rev();
-        let spaces = spaces.map(|(at, space)| Candidate {
-            text: format!("{}{}", prefix(&space.machine), space.project),
-            // One is already in the last project.
-            near: if at == last { 0 } else { 48 },
-            place: Place::Space {
-                machine: space.machine.clone(),
-                project: space.project.clone(),
-            },
-        });
-        let places = self.stations.iter().flat_map(|station| {
-            let machine = &station.machine.name;
-            station.places.iter().map(move |path| Candidate {
-                text: format!("{}{path}", prefix(machine)),
-                near: 0,
-                place: Place::Directory {
-                    machine: machine.clone(),
-                    path: path.clone(),
-                },
-            })
-        });
-        agents.chain(spaces).chain(places).collect()
-    }
-
-    /// Opens what the finder found, or the directory typed into it.
-    fn accept(&mut self) {
-        match self.found_place() {
-            Some(Place::Directory { machine, path }) => {
-                self.leave_finder();
-                let mut stations = self.stations.iter();
-                if let Some(at) = stations.position(|at| at.machine.name == machine) {
-                    self.open_directory(at, path);
-                }
-            }
-            Some(_) => self.open_row(),
-            None => {}
-        }
-    }
-
-    /// What the finder selects, or else the directory that was typed.
-    fn found_place(&self) -> Option<Place> {
-        let finder = self.finder.as_ref()?;
-        let place = finder.selected().map(|found| found.place.clone());
-        place.or_else(|| self.typed_place(&finder.query))
-    }
-
-    /// Copies the directory of what the finder selects, and leaves it.
-    fn copy_found(&mut self) {
-        if let Some((_, path)) = self.directory() {
-            self.leave_finder();
-            self.copy_path(path);
-        }
-    }
-
-    fn typed_place(&self, query: &str) -> Option<Place> {
-        let (at, path) = self.locate(0, query);
-        path.starts_with(['~', '/']).then(|| Place::Directory {
-            machine: self.stations[at].machine.name.clone(),
-            path: path.to_owned(),
-        })
     }
 }
 
