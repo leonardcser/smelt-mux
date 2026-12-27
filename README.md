@@ -10,12 +10,21 @@ lose the connection. Open it again and everything is where you left it.
 
 You need smelt and smelt-mux on every machine, and `ssh` to get from yours to
 the others. smelt-mux uses the branch `main` of
-[smelt](https://github.com/leonardcser/smelt). In this repository:
+[smelt](https://github.com/leonardcser/smelt). On each machine:
 
 ```sh
 cargo install --locked --branch main \
   --git https://github.com/leonardcser/smelt smelt-agent
-cargo install --path . --locked
+cargo install --locked --git https://github.com/leonardcser/smelt-mux
+smelt-mux update --here
+```
+
+The last command replaces them with the builds that GitHub made, which then
+[update by themselves](#updates). For smelt, name that branch in
+`~/.config/smelt/init.lua` on each machine first:
+
+```lua
+smelt.settings.autoupgrade_channel = "unstable"
 ```
 
 `command -v smelt` must name the one in `~/.cargo/bin`. An older one, such as
@@ -32,8 +41,33 @@ machines = ["dev", "gpu-box"]
 
 [`config.example.toml`](config.example.toml) shows the rest.
 
-Install the same version everywhere. smelt-mux says so when a machine has another
-one of smelt or smelt-mux. After an update, start the app again.
+## Updates
+
+While smelt-mux runs, it keeps smelt and smelt-mux up to date on all your
+machines. It looks every hour, and a machine that was offline follows a few
+minutes after it is back. Each machine downloads for itself, checks the download
+and runs the new program once before it replaces the old one. If anything fails,
+the old one stays.
+
+- Your agents and terminals run on. Agents that are idle restart into the new
+  smelt by themselves, and go on where they were.
+- smelt-mux restarts once you were in another window for a minute and nothing is
+  open in it that you would lose.
+- `smelt-mux update` does it now, and says how it went on each machine.
+- Only builds that GitHub made update by themselves. One that you built stays
+  until you run `smelt-mux update`, and a commit that is not on `main` stays even
+  then.
+- The settings of smelt on each machine decide about smelt, such as
+  `autoupgrade = "off"`.
+
+A new version is ready about an hour after its commit, if the tests pass. If two
+machines still have different ones, the list says so.
+
+To update only by hand, put this into `~/.config/smelt-mux/config.toml`:
+
+```toml
+auto_update = false
+```
 
 ## What is what
 
@@ -309,6 +343,7 @@ smelt-control = { path = "../smelt/crates/control" }
 smelt-pty = { path = "../smelt/crates/pty" }
 smelt-style = { path = "../smelt/crates/style" }
 smelt-term = { path = "../smelt/crates/term" }
+smelt-upgrade = { path = "../smelt/crates/upgrade" }
 smelt-worktree = { path = "../smelt/crates/worktree" }
 ```
 

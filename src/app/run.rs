@@ -15,10 +15,11 @@ use tokio::time::{sleep, timeout};
 
 use super::draw::{Frame, draw};
 use super::state::Saved;
-use super::{App, Msg};
+use super::{App, End, Msg, Screen, Tab};
 use crate::config::Config;
+use crate::installed::Installed;
 use crate::machine::{Machine, reason, retry_after};
-use crate::share;
+use crate::{share, update};
 
 /// The least time between two frames.
 const FRAME: Duration = Duration::from_millis(8);
@@ -31,11 +32,14 @@ const IDLE: Duration = Duration::from_secs(1);
 /// How often to ask what was used since.
 const USAGE: Duration = Duration::from_secs(60);
 
-/// Runs the app, and shows the directory `place` in it if there is one.
-pub async fn run(place: Option<String>) -> Result<()> {
+/// Runs the app, and shows the directory `place` in it if there is one. If the
+/// user is `away`, it goes on with that screen and nothing in it counts as seen.
+pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
+    let installed = Installed::now();
     let (tell, mut told) = mpsc::unbounded_channel();
     let config = Config::load()?;
     let messages_from = config.messages_from.clone();
+    let auto_update = config.auto_update;
     let mut app = App::new(config, Saved::load()?, tell.clone())?;
     if let Some(place) = place {
         app.open_place(0, &place);
@@ -84,6 +88,9 @@ pub async fn run(place: Option<String>) -> Result<()> {
             });
         }
         tokio::spawn(add_up(at, station.machine.clone(), tell.clone()));
+        if auto_update {
+            tokio::spawn(update::keep(station.machine.clone()));
+        }
     }
     if let Some((here, others)) = app.stations.split_first() {
         for other in others {
@@ -95,22 +102,35 @@ pub async fn run(place: Option<String>) -> Result<()> {
             }
         }
     }
-    let result = show(&mut session, &mut app, &mut told).await;
+    let result = show(&mut session, &mut app, &mut told, installed, away).await;
     let saved = app.saved.save();
     drop(session);
-    result.and(saved)
+    saved?;
+    result
 }
 
 async fn show<W: Write>(
     session: &mut TerminalSession<W>,
     app: &mut App,
     told: &mut UnboundedReceiver<Msg>,
-) -> Result<()> {
+    mut installed: Installed,
+    away: Option<Screen>,
+) -> Result<End> {
     let mut surface = Surface::default();
     app.input(&mut surface, Event::FocusGained);
+    if let Some(screen) = away {
+        app.input(&mut surface, Event::FocusLost);
+        if screen == Screen::List {
+            app.show_list(Tab::Agents);
+        }
+    }
     let mut drawn = Instant::now();
     let mut has_output = true;
     loop {
+        app.is_old = installed.is_new();
+        if app.is_old && app.can_restart() {
+            return Ok(End::Replaced(app.screen));
+        }
         let wait = app.settle();
         let frame = draw(session, &mut surface, app)?;
         // A key changes nothing by itself. What the program does with it shows
@@ -151,7 +171,7 @@ async fn show<W: Write>(
             app.saved.save()?;
         }
         if app.quit {
-            return Ok(());
+            return Ok(End::Done);
         }
     }
 }

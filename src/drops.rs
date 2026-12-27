@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::machine::{Machine, last_words};
-use crate::terminal::private;
+use crate::terminal::{cache_dir, private};
 
 /// How long a machine keeps them.
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -113,10 +113,7 @@ impl Files {
 /// Writes the files that standard input holds one after the other, and prints
 /// their paths. Each of `files` is a size and a name, as `12:notes.md`.
 pub fn receive(files: &[String]) -> Result<()> {
-    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    let cache = cache.filter(|cache| cache.is_absolute());
-    let cache = cache.or_else(|| Some(std::env::home_dir()?.join(".cache")));
-    let drops = private(cache.context("no home directory")?.join("smelt-mux/drops"))?;
+    let drops = private(cache_dir()?.join("drops"))?;
     remove_old(&drops)?;
     let now = std::time::UNIX_EPOCH.elapsed()?;
     let drop = private(drops.join(format!("{:x}", now.as_nanos())))?;

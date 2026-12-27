@@ -1,0 +1,97 @@
+name: CI
+
+# Checks every change, and publishes a build of each commit of main that passes,
+# for `smelt-mux update`. While one builds, only the newest waits.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check
+
+  build:
+    name: Build (${{ matrix.target }})
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          # The oldest one, so its glibc is not newer than that of a user. A
+          # static binary could not load the library of the NVIDIA driver.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: smelt-mux-${{ matrix.target }}-${{ github.sha }}.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        env:
+          SMELT_MUX_PUBLISH: "1"
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          set -euo pipefail
+          BINARY="target/$TARGET/release/smelt-mux"
+          case "$TARGET" in
+            x86_64-apple-darwin) ;; # Does not run on this machine.
+            *) "$BINARY" --version | grep -Fx "smelt-mux ${GITHUB_SHA:0:9}" ;;
+          esac
+          tar -C "$(dirname "$BINARY")" -czf "$ARCHIVE" smelt-mux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+
+  publish:
+    name: Publish
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: archives
+          merge-multiple: true
+      - uses: leonardcser/smelt/.github/actions/publish-main@main
+        with:
+          commit: ${{ github.sha }}
+          archives: archives

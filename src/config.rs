@@ -9,13 +9,15 @@ use serde::Deserialize;
 
 use crate::machine::Machine;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// The other machines, by the names `ssh` knows them by.
     pub machines: Vec<String>,
     /// The ones whose agents may message the agents here while the app runs.
     pub messages_from: Vec<String>,
+    /// The app updates smelt and smelt-mux on every machine.
+    pub auto_update: bool,
     /// The key that starts the ones for windows and splits.
     pub prefix: Option<String>,
     /// Keys that work in front of every program, and what they do.
@@ -43,6 +45,21 @@ pub struct Find {
     pub roots: Vec<String>,
     pub depth: usize,
     pub hidden: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            machines: Vec::new(),
+            messages_from: Vec::new(),
+            auto_update: true,
+            prefix: None,
+            keys: BTreeMap::new(),
+            list: BTreeMap::new(),
+            actions: BTreeMap::new(),
+            find: Find::default(),
+        }
+    }
 }
 
 impl Default for Find {

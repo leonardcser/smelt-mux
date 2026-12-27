@@ -4,15 +4,15 @@
 
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Error, Result};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
+use crate::installed::{self, Installed};
 use crate::load::{Load, Meter};
 use crate::terminal::{private, state_dir};
 
@@ -49,7 +49,7 @@ fn now_ms() -> Result<u64> {
 
 /// Starts to record in a process of its own, unless one already does.
 pub fn keep_recording() -> Result<()> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(installed::path().map_err(Error::msg)?);
     command
         .arg("record")
         .stdin(Stdio::null())
@@ -69,8 +69,7 @@ pub async fn record() -> Result<()> {
         Err(TryLockError::WouldBlock) => return Ok(()),
         lock => lock?,
     }
-    let program = std::env::current_exe()?;
-    let installed = fs::metadata(&program)?.modified()?;
+    let mut installed = Installed::now();
     let mut meter = Meter::new()?;
     let mut readings = Vec::new();
     let mut last_ms = nearest_step(now_ms()?);
@@ -92,9 +91,8 @@ pub async fn record() -> Result<()> {
         };
         write(&directory, &sample)?;
         readings.clear();
-        if fs::metadata(&program)?.modified()? != installed {
-            // Goes on as the version that was installed since.
-            return Err(Command::new(&program).arg("record").exec().into());
+        if installed.is_new() {
+            return Err(installed::restart(&["record"]).into());
         }
     }
 }

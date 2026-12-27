@@ -5,9 +5,19 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
-    let commit = git(&["rev-parse", "--short=9", "HEAD"]);
-    let commit = commit.unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
-    println!("cargo:rustc-env=SMELT_MUX_BUILD={commit}");
+    let commit = git(&["rev-parse", "HEAD"]).unwrap_or_default();
+    let build = commit.get(..9).unwrap_or(env!("CARGO_PKG_VERSION"));
+    let target = std::env::var("TARGET").expect("Cargo sets it");
+    // Set where GitHub builds it for others to install.
+    let is_published = std::env::var_os("SMELT_MUX_PUBLISH").is_some();
+    println!("cargo:rustc-env=SMELT_MUX_BUILD={build}");
+    println!("cargo:rustc-env=SMELT_MUX_COMMIT={commit}");
+    println!("cargo:rustc-env=SMELT_MUX_TARGET={target}");
+    println!(
+        "cargo:rustc-env=SMELT_MUX_PUBLISHED={}",
+        u8::from(is_published)
+    );
+    println!("cargo:rerun-if-env-changed=SMELT_MUX_PUBLISH");
     println!("cargo:rerun-if-changed=build.rs");
     // The log of the branch tells when it moves, also where Git packs it.
     for file in ["HEAD", "logs/HEAD"] {

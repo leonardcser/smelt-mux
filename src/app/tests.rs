@@ -1087,3 +1087,18 @@ fn a_selected_window_stays_selected_when_projects_come_and_go() {
     app.learn(0, TERMINAL, items(&["c1"]));
     assert_eq!(app.target(), Some(window));
 }
+
+#[test]
+fn a_new_version_waits_until_nobody_is_there_and_nothing_would_be_lost() {
+    let mut app = app();
+    assert!(!app.can_restart());
+    app.input(&mut Surface::default(), Event::FocusLost);
+    assert!(!app.can_restart(), "the user may be back soon");
+    app.left_at = Instant::now() - AWAY;
+    assert!(app.can_restart());
+    app.help = true;
+    assert!(!app.can_restart());
+    app.help = false;
+    app.input(&mut Surface::default(), Event::FocusGained);
+    assert!(!app.can_restart());
+}

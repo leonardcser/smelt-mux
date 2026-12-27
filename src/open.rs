@@ -9,8 +9,9 @@ use anyhow::{Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::app::{self, End};
+use crate::places;
 use crate::terminal::{private, state_dir};
-use crate::{app, places};
 
 /// Longer than any path.
 const LONGEST: u64 = 16 * 1024;
@@ -20,7 +21,7 @@ fn directory() -> Result<PathBuf> {
 }
 
 /// Shows `place` in the apps that watch this machine, or in a new one here.
-pub async fn open(place: &str) -> Result<()> {
+pub async fn open(place: &str) -> Result<End> {
     let place = resolve(place)?;
     let mut heard = false;
     for entry in fs::read_dir(directory()?)? {
@@ -32,12 +33,12 @@ pub async fn open(place: &str) -> Result<()> {
         }
     }
     if heard {
-        return Ok(());
+        return Ok(End::Done);
     }
     if !std::io::stdout().is_terminal() {
         bail!("no smelt-mux shows this machine");
     }
-    app::run(Some(place)).await
+    app::run(Some(place), None).await
 }
 
 /// The full path of a directory here. `machine:dir` stays, as only the app

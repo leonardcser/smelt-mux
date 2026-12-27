@@ -74,6 +74,8 @@ const STAY: Duration = Duration::from_millis(500);
 const SLOW: Duration = Duration::from_secs(1);
 /// How often to look whether a program shows something.
 const LOOK: Duration = Duration::from_millis(8);
+/// How long the user is away before a new version of the app takes over.
+const AWAY: Duration = Duration::from_secs(60);
 /// How long an agent that ended here may still be reported. One that still is
 /// then runs on without the app.
 const LEAVE: Duration = Duration::from_secs(3);
@@ -87,6 +89,13 @@ const COLORS: [Color; 6] = [
     Color::Green,
     Color::Red,
 ];
+
+/// How the app ended.
+pub enum End {
+    Done,
+    /// Another version is installed, which goes on with this screen.
+    Replaced(Screen),
+}
 
 /// Something happened outside the app.
 pub enum Msg {
@@ -165,7 +174,7 @@ pub enum Link {
     Down(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Screen {
     /// The active window of the project used last.
     Front,
@@ -324,6 +333,10 @@ pub struct App {
 
     /// The terminal around the app has the focus.
     focused: bool,
+    /// When it lost it.
+    left_at: Instant,
+    /// Another version of the app is installed than the one that runs.
+    pub is_old: bool,
     unsaved: bool,
     quit: bool,
     find: Find,
@@ -426,6 +439,8 @@ impl App {
             undone: Vec::new(),
             copied: Vec::new(),
             focused: true,
+            left_at: Instant::now(),
+            is_old: false,
             unsaved: false,
             quit: false,
             find: config.find,
@@ -1347,6 +1362,28 @@ impl App {
             wait = Some(wait.unwrap_or(Duration::MAX).min(LOOK));
         }
         wait
+    }
+
+    /// Whether the app can start again without its user noticing or losing
+    /// anything.
+    fn can_restart(&self) -> bool {
+        let is_open = self.finder.is_some()
+            || self.prompt.is_some()
+            || self.question.is_some()
+            || self.popup.is_some()
+            || self.reading.is_some()
+            || self.help;
+        let is_busy = !(self.uploads.is_empty()
+            && self.typed.is_empty()
+            && self.fresh.is_empty()
+            && self.starting.is_empty()
+            && self.unstarted.is_empty()
+            && self.launches.is_empty()
+            && self.reviving.is_empty()
+            && self.stopping.is_empty()
+            && self.leaving.is_empty())
+            || self.awaited.is_some();
+        !self.focused && self.left_at.elapsed() >= AWAY && !is_open && !is_busy
     }
 
     /// Lets every machine have ready what it shows next. Returns when to do so

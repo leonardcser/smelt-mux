@@ -6,6 +6,7 @@ mod drops;
 #[cfg_attr(not(target_os = "linux"), path = "gpu_unsupported.rs")]
 mod gpu;
 mod history;
+mod installed;
 mod load;
 mod machine;
 mod open;
@@ -14,11 +15,14 @@ mod report;
 mod share;
 mod source;
 mod terminal;
+mod update;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use app::End;
+use clap::{Parser, Subcommand, ValueEnum};
 
 /// Show the agents and terminals of all your machines.
 #[derive(Parser)]
@@ -26,6 +30,9 @@ use clap::{Parser, Subcommand};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Go on where the app was that this one replaces, whose user is away
+    #[arg(long, hide = true)]
+    away: Option<app::Screen>,
 }
 
 #[derive(Subcommand)]
@@ -35,6 +42,15 @@ enum Command {
         /// A directory here, or `machine:dir`
         #[arg(default_value = ".")]
         place: String,
+    },
+    /// Update smelt and smelt-mux on all machines
+    Update {
+        /// Only on this machine
+        #[arg(long)]
+        here: bool,
+        /// Only what may update by itself
+        #[arg(long, hide = true, requires = "here")]
+        auto: bool,
     },
     /// Use terminals that keep running
     #[command(subcommand)]
@@ -94,9 +110,10 @@ enum Terminal {
     },
 }
 
-#[tokio::main]
-async fn main() {
-    let code = match run(Cli::parse()).await {
+fn main() {
+    // Before an update can replace it.
+    let _ = installed::path();
+    let code = match start(Cli::parse()) {
         Ok(()) => 0,
         Err(error) => {
             // On one line, for a smelt-mux elsewhere that shows it.
@@ -108,10 +125,24 @@ async fn main() {
     std::process::exit(code);
 }
 
-async fn run(cli: Cli) -> Result<()> {
+fn start(cli: Cli) -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let End::Replaced(screen) = runtime.block_on(run(cli))? else {
+        // A read of standard input may still wait in a thread of its own.
+        runtime.shutdown_background();
+        return Ok(());
+    };
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    let screen = screen.to_possible_value().expect("none is skipped");
+    Err(installed::restart(&["--away", screen.get_name()]).into())
+}
+
+async fn run(cli: Cli) -> Result<End> {
     match cli.command {
-        None => app::run(None).await?,
-        Some(Command::Open { place }) => open::open(&place).await?,
+        None => return app::run(None, cli.away).await,
+        Some(Command::Open { place }) => return open::open(&place).await,
+        Some(Command::Update { here: true, auto }) => update::here(auto).await?,
+        Some(Command::Update { .. }) => update::everywhere(&config::Config::load()?).await?,
         Some(Command::Watch) => report::watch().await?,
         Some(Command::Record) => history::record().await?,
         Some(Command::Places { root, .. }) if root.is_empty() => {
@@ -146,5 +177,5 @@ async fn run(cli: Cli) -> Result<()> {
             Terminal::Run { id, start } => terminal::run(id, start).await?,
         },
     }
-    Ok(())
+    Ok(End::Done)
 }

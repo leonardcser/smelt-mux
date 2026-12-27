@@ -6,6 +6,8 @@ use std::time::Duration;
 use smelt_control::{Host, Program};
 use tokio::process::Command;
 
+use crate::installed;
+
 /// How long to wait before the next login where the last one was refused.
 const REFUSED: Duration = Duration::from_secs(120);
 
@@ -66,8 +68,7 @@ impl Machine {
     /// The command that runs smelt-mux there, with pipes.
     pub fn command(&self, args: &[&str]) -> Result<Command, String> {
         if self.here {
-            let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-            let mut command = Command::new(exe);
+            let mut command = Command::new(installed::path()?);
             command.args(args);
             return Ok(command);
         }

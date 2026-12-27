@@ -110,6 +110,7 @@ impl App {
             }
             Event::FocusLost => {
                 self.focused = false;
+                self.left_at = Instant::now();
                 let _ = surface.cancel_split_drag();
             }
             _ => {}

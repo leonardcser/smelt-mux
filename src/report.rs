@@ -2,6 +2,7 @@
 //! terminals it runs.
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -11,6 +12,7 @@ use tokio::process::Command;
 use tokio::time::sleep;
 
 use crate::history::{self, Sample};
+use crate::installed::{self, Installed};
 use crate::load::{Load, Meter};
 use crate::open::Listener;
 use crate::terminal::{self, Record};
@@ -57,7 +59,7 @@ pub struct Builds {
 }
 
 impl Builds {
-    async fn installed() -> Self {
+    async fn now() -> Self {
         let smelt = Command::new("smelt").arg("--version").output().await;
         let smelt = smelt.map_or_else(|_| Vec::new(), |output| output.stdout);
         let smelt = String::from_utf8_lossy(&smelt);
@@ -68,13 +70,25 @@ impl Builds {
     }
 }
 
+/// The smelt that runs when nobody says which.
+fn smelt() -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let mut programs = std::env::split_paths(&paths).map(|path| path.join("smelt"));
+    programs.find(|program| program.is_file())
+}
+
 /// Prints a report now and after each change, until standard input ends. The
-/// load is recorded from then on.
+/// load is recorded from then on. Goes on as the version that is installed
+/// meanwhile.
 pub async fn watch() -> Result<()> {
+    let mut installed = Installed::now();
     let mut meter = Meter::new()?;
     let mut measured = Instant::now();
+    let smelt = smelt();
+    let smelt_since = || installed::since(smelt.as_deref()?);
+    let mut told_since = smelt_since();
     let mut report = Report {
-        builds: Builds::installed().await,
+        builds: Builds::now().await,
         home: std::env::home_dir()
             .unwrap_or_default()
             .display()
@@ -112,6 +126,14 @@ pub async fn watch() -> Result<()> {
             if measured.elapsed() >= MEASURE {
                 report.load = meter.read();
                 measured = Instant::now();
+                if installed.is_new() {
+                    return Ok(true);
+                }
+                let since = smelt_since();
+                if since.is_some() && since != told_since {
+                    report.builds = Builds::now().await;
+                    told_since = since;
+                }
             }
         }
     };
@@ -119,12 +141,17 @@ pub async fn watch() -> Result<()> {
         let mut input = tokio::io::stdin();
         while input.read(&mut [0; 64]).await.is_ok_and(|count| count > 0) {}
     };
-    tokio::select! {
+    let is_new: Result<bool> = tokio::select! {
         result = changes => result,
         result = opened => result,
         result = past => result,
-        () = gone => Ok(()),
+        () = gone => Ok(false),
+    };
+    if is_new? {
+        drop(listener);
+        return Err(installed::restart(&["watch"]).into());
     }
+    Ok(())
 }
 
 fn print(line: &Line) -> Result<()> {

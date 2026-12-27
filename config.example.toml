@@ -9,6 +9,9 @@ machines = ["dev"]
 # see which agents run here, and can do nothing else.
 # messages_from = ["dev"]
 
+# Update smelt and smelt-mux on every machine while smelt-mux runs.
+# auto_update = false
+
 # prefix = "<C-a>"
 
 # The directories the finder offers, besides agents and projects.

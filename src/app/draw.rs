@@ -212,8 +212,8 @@ fn list_rows(app: &App, height: u16) -> usize {
     usize::from(height).saturating_sub(troubles(app).len())
 }
 
-/// The machines that cannot tell what runs, and why, those with other builds and
-/// those that are offline.
+/// The machines that cannot tell what runs, and why, what is old and which
+/// machines are offline.
 fn troubles(app: &App) -> Vec<(String, Color)> {
     let troubles = app.stations.iter().filter_map(|station| {
         let error = station.trouble()?;
@@ -224,7 +224,11 @@ fn troubles(app: &App) -> Vec<(String, Color)> {
     let offline = app.stations.iter().filter(|station| station.is_offline());
     let offline: Vec<_> = offline.map(|it| it.machine.name.as_str()).collect();
     let offline = (!offline.is_empty()).then(|| (format!("offline: {}", offline.join(", ")), DIM));
-    troubles.chain(builds).chain(offline).collect()
+    let old = app.is_old.then(|| {
+        let text = "smelt-mux updated, restarts while you are away";
+        (text.to_owned(), Color::Yellow)
+    });
+    troubles.chain(old).chain(builds).chain(offline).collect()
 }
 
 struct Painter<'a> {

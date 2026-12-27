@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use serde::{Deserialize, Serialize};
 use smelt_pty::Terminal;
 use smelt_worktree::ProjectSnapshot;
@@ -24,7 +24,7 @@ use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
-use crate::places;
+use crate::{installed, places};
 
 pub use holder::run;
 
@@ -166,12 +166,23 @@ impl Files {
 
 /// Where smelt-mux keeps what it has to remember.
 pub fn state_dir() -> Result<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
+    own_dir("XDG_STATE_HOME", ".local/state")
+}
+
+/// Where smelt-mux keeps what it can get again.
+pub fn cache_dir() -> Result<PathBuf> {
+    own_dir("XDG_CACHE_HOME", ".cache")
+}
+
+/// The directory of smelt-mux in the one that `variable` names, or else in
+/// `usual` in the home directory.
+fn own_dir(variable: &str, usual: &str) -> Result<PathBuf> {
+    let directory = std::env::var_os(variable)
         .map(PathBuf::from)
-        .filter(|state| state.is_absolute())
-        .or_else(|| Some(std::env::home_dir()?.join(".local/state")))
+        .filter(|directory| directory.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(usual)))
         .context("no home directory")?;
-    private(state.join("smelt-mux"))
+    private(directory.join("smelt-mux"))
 }
 
 fn directory() -> Result<PathBuf> {
@@ -206,7 +217,7 @@ impl Fresh {
         let id = format!("{:08x}", RandomState::new().hash_one(0) as u32);
         let files = Files::of(&id)?;
         let directory = places::directory(start.cwd.as_deref().unwrap_or(Path::new(".")))?;
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(installed::path().map_err(Error::msg)?);
         command.args(["terminal", "run", &id]);
         if let Some(name) = &start.name {
             command.arg(format!("--name={name}"));
