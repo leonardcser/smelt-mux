@@ -888,6 +888,23 @@ async fn what_an_agent_finishes_is_news_for_the_one_that_started_it() {
 }
 
 #[tokio::test]
+async fn closing_a_split_window_says_how_much_ends() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1"]));
+    app.open(&key(&app, TERMINAL, "a1"));
+    let text = |app: &App| app.question.as_ref().map(|question| question.text.clone());
+    app.command(&Command::CloseWindow);
+    assert_eq!(text(&app).as_deref(), Some("close \"a1\"?"));
+    press(&mut app, "n");
+    app.command(&Command::Split(Direction::Right));
+    app.command(&Command::CloseWindow);
+    assert_eq!(text(&app).as_deref(), Some("close 2 panes?"));
+    press(&mut app, "n");
+    app.command(&Command::ClosePane);
+    assert_ne!(text(&app).as_deref(), Some("close 2 panes?"));
+}
+
+#[tokio::test]
 async fn an_agent_ends_alone_or_with_those_it_started() {
     let mut app = app();
     app.learn(0, AGENT, started(&TEAM));

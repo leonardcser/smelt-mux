@@ -13,7 +13,7 @@ use smelt_term::{SplitPane, Surface};
 use super::draw::PANES;
 use super::keys::{Checkout, Command, Match, Stroke};
 use super::rows::{Row, Tab};
-use super::space::{Direction, Key, Space};
+use super::space::{Direction, Key, Space, Window};
 use super::state::Mark;
 use super::{App, Ask, Hit, Prompt, Reading, Screen, Spot};
 use crate::source::Kind;
@@ -353,7 +353,7 @@ impl App {
                 let Some(window) = window else { return };
                 let panes = window.panes.all().into_iter();
                 let keys = panes.map(|pane| pane.key.clone()).collect();
-                let what = format!("\"{}\"", self.window_name(window));
+                let what = self.all_in(window);
                 self.ask_to_close(&what, keys);
             }
             Command::CloseProject => {
@@ -623,6 +623,14 @@ impl App {
         rows.map(|(_, row)| row.clone()).collect()
     }
 
+    /// What closes with a window: more than its name says if it is split.
+    fn all_in(&self, window: &Window) -> String {
+        match window.panes.all().len() {
+            1 => format!("\"{}\"", self.window_name(window)),
+            count => format!("{count} panes"),
+        }
+    }
+
     fn close_rows(&mut self) {
         let mut keys = Vec::new();
         let rows = self.selected_rows();
@@ -649,7 +657,12 @@ impl App {
         }
         self.anchor = None;
         let what = match &names[..] {
-            [name] => format!("\"{name}\""),
+            [name] => match &rows[..] {
+                [Row::Window(space, window)] => {
+                    self.all_in(&self.saved.spaces[*space].windows[*window])
+                }
+                _ => format!("\"{name}\""),
+            },
             names if rows.iter().all(|row| row.agent().is_some()) => {
                 format!("{} agents", names.len())
             }
