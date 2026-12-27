@@ -134,6 +134,11 @@ impl Station {
         self.errors().any(|error| error == OFFLINE)
     }
 
+    /// Whether nothing is known of it yet.
+    pub fn is_connecting(&self) -> bool {
+        self.load.is_none() && self.feeds.iter().all(|feed| feed.link == Link::Waiting)
+    }
+
     /// Why it cannot tell what runs there.
     pub fn trouble(&self) -> Option<&str> {
         self.errors().next().filter(|_| !self.is_offline())

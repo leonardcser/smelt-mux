@@ -13,7 +13,7 @@ use tokio::time::sleep;
 
 use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, New, News, Size, Source, State};
-use crate::machine::{Machine, last_words};
+use crate::machine::{Machine, last_words, retry_after};
 use crate::report::Line;
 use crate::terminal::{Answer, Ask, Record};
 
@@ -50,8 +50,9 @@ impl Source for Terminals {
             loop {
                 let error = self.follow(&tell).await;
                 self.helpers.dismiss();
+                let pause = retry_after(&error, RETRY);
                 tell(News::Lost(error));
-                sleep(RETRY).await;
+                sleep(pause).await;
             }
         })
     }

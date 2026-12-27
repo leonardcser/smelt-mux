@@ -94,7 +94,11 @@ impl Painter<'_> {
             let name = shorten(&station.machine.name, NAMES - 2);
             slice.put_str(2, row, &name, fg(station.color.unwrap_or(QUIET)));
             if !has_chart(station) {
-                slice.put_str(2 + NAMES, row, OFFLINE, fg(DIM));
+                let text = match station.is_offline() {
+                    true => OFFLINE,
+                    false => "connecting",
+                };
+                slice.put_str(2 + NAMES, row, text, fg(DIM));
                 row += 1;
                 ends.fill(row);
                 continue;
@@ -171,9 +175,10 @@ impl Painter<'_> {
     }
 }
 
-/// Whether there is anything to draw. An offline machine may have told nothing.
+/// Whether there is anything to draw. A machine that is offline or did not
+/// answer yet may have told nothing.
 fn has_chart(station: &Station) -> bool {
-    !station.is_offline() || !station.past.is_empty()
+    !station.past.is_empty() || !station.is_offline() && !station.is_connecting()
 }
 
 /// The blank rows between two machines with charts of `tall` rows.

@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, Model, New, News, Plan, Size, Source, State};
-use crate::machine::{Machine, OFFLINE, reason};
+use crate::machine::{Machine, OFFLINE, reason, retry_after};
 
 /// How long to wait before asking a machine again that did not answer.
 const RETRY: Duration = Duration::from_secs(3);
@@ -68,7 +68,7 @@ impl Source for Smelt {
                     None => tell(News::Items(running.without_gone(Instant::now()))),
                     Some(Err(error)) => {
                         running = Running::default();
-                        tell(News::Lost(match error {
+                        let error = match error {
                             // It fell silent, so nothing says why.
                             SessionError::Control(ControlError::Disconnected)
                                 if !self.machine.here =>
@@ -76,8 +76,10 @@ impl Source for Smelt {
                                 OFFLINE.into()
                             }
                             error => reason(error),
-                        }));
-                        sleep(RETRY).await;
+                        };
+                        let pause = retry_after(&error, RETRY);
+                        tell(News::Lost(error));
+                        sleep(pause).await;
                         // It says how things are now, changed or not.
                         watch = self.machine.host.watch();
                     }

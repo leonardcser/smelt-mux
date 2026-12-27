@@ -17,7 +17,7 @@ use super::draw::{Frame, draw};
 use super::state::Saved;
 use super::{App, Msg};
 use crate::config::Config;
-use crate::machine::{Machine, reason};
+use crate::machine::{Machine, reason, retry_after};
 use crate::share;
 
 /// The least time between two frames.
@@ -215,10 +215,14 @@ async fn add_up(at: usize, machine: Machine, tell: UnboundedSender<Msg>) {
         let answer = machine.host.usage(&query).await;
         first &= answer.is_err();
         let answer = answer.map_err(reason);
+        let pause = answer
+            .as_ref()
+            .err()
+            .map_or(USAGE, |error| retry_after(error, USAGE));
         if tell.send(Msg::Usage(at, query, answer)).is_err() {
             return;
         }
-        sleep(USAGE).await;
+        sleep(pause).await;
     }
 }
 

@@ -1,9 +1,13 @@
 //! A machine that agents and terminals run on.
 
 use std::process::Stdio;
+use std::time::Duration;
 
 use smelt_control::{Host, Program};
 use tokio::process::Command;
+
+/// How long to wait before the next login where the last one was refused.
+const REFUSED: Duration = Duration::from_secs(120);
 
 /// Why nothing works on a machine that is off, asleep or out of reach.
 pub const OFFLINE: &str = "offline";
@@ -107,14 +111,32 @@ pub fn reason(error: impl ToString) -> String {
     }
 }
 
+/// How long to wait after `error` before connecting again, which is usually
+/// `usual`. An SSH server locks out who keeps failing to log in.
+pub fn retry_after(error: &str, usual: Duration) -> Duration {
+    let is_refused = [
+        "Permission denied",
+        "Host key verification failed",
+        "Too many authentication failures",
+        // What it says to who is locked out.
+        "Connection closed by ",
+        "Connection reset by ",
+    ]
+    .iter()
+    .any(|part| error.contains(part));
+    if is_refused {
+        usual.max(REFUSED)
+    } else {
+        usual
+    }
+}
+
 /// Whether `line` is how `ssh` or smelt says that a machine is out of reach.
 fn is_out_of_reach(line: &str) -> bool {
     let line = line.trim_start_matches("ssh: ");
     [
         "connect to host ",
         "Could not resolve hostname ",
-        "Connection closed by ",
-        "Connection reset by ",
         "Connection timed out",
         "Timeout, server ",
         "client_loop: send disconnect",
@@ -142,9 +164,11 @@ mod tests {
         for error in [
             "Host key verification failed.",
             "me@dev: Permission denied (publickey).",
-            "sh: 1: exec: smelt: not found",
+            "Connection closed by 192.0.2.1 port 22",
         ] {
             assert_eq!(reason(error), error);
+            assert_eq!(retry_after(error, Duration::ZERO), REFUSED);
         }
+        assert_eq!(retry_after(OFFLINE, Duration::ZERO), Duration::ZERO);
     }
 }
