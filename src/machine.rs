@@ -5,6 +5,9 @@ use std::process::Stdio;
 use smelt_control::{Host, Program};
 use tokio::process::Command;
 
+/// Why nothing works on a machine that is off, asleep or out of reach.
+pub const OFFLINE: &str = "offline";
+
 /// Cheap to clone. Clones share the connection to it.
 #[derive(Clone)]
 pub struct Machine {
@@ -82,11 +85,66 @@ impl Machine {
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
-        // A login shell may print something first.
         let printed = String::from_utf8_lossy(&output.stderr);
-        Err(match printed.trim().lines().last() {
-            Some(error) => error.trim_start_matches("Error: ").to_owned(),
-            None => format!("smelt-mux failed: {}", output.status),
-        })
+        Err(last_words(&printed).unwrap_or_else(|| format!("smelt-mux failed: {}", output.status)))
+    }
+}
+
+/// Why a program ended, from what it printed as errors.
+pub fn last_words(printed: &str) -> Option<String> {
+    // A login shell may print something first.
+    let error = printed.trim().lines().last()?;
+    Some(reason(error.trim_start_matches("Error: ")))
+}
+
+/// What to say about `error`, which is [`OFFLINE`] if the machine did not
+/// answer. One that did but let nobody in needs its user.
+pub fn reason(error: impl ToString) -> String {
+    let error = error.to_string();
+    match error.lines().any(is_out_of_reach) {
+        true => OFFLINE.into(),
+        false => error,
+    }
+}
+
+/// Whether `line` is how `ssh` or smelt says that a machine is out of reach.
+fn is_out_of_reach(line: &str) -> bool {
+    let line = line.trim_start_matches("ssh: ");
+    [
+        "connect to host ",
+        "Could not resolve hostname ",
+        "Connection closed by ",
+        "Connection reset by ",
+        "Connection timed out",
+        "Timeout, server ",
+        "client_loop: send disconnect",
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
+        || line.contains("Connection to ") && line.contains(" closed by remote host")
+        || line.ends_with(" is not connected to this machine now")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_out_of_reach_is_offline_and_one_that_refuses_says_why() {
+        for error in [
+            "ssh: connect to host 192.0.2.1 port 22: Connection timed out",
+            "ssh: Could not resolve hostname dev: nodename nor servname provided",
+            "Timeout, server dev not responding.\r",
+            "a warning\nConnection to dev closed by remote host.",
+        ] {
+            assert_eq!(reason(error), OFFLINE);
+        }
+        for error in [
+            "Host key verification failed.",
+            "me@dev: Permission denied (publickey).",
+            "sh: 1: exec: smelt: not found",
+        ] {
+            assert_eq!(reason(error), error);
+        }
     }
 }

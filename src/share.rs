@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use smelt_control::{GuestName, share};
 use tokio::time::sleep;
 
-use crate::machine::Machine;
+use crate::machine::{Machine, OFFLINE, reason};
 
 /// How long to wait before connecting again.
 const RETRY: Duration = Duration::from_secs(5);
@@ -27,8 +27,8 @@ pub async fn keep(here: Machine, other: Machine, tell: impl Fn(String)) {
         if let Err(error) = ended
             && began.elapsed() < SOON
         {
-            let error = error.to_string();
-            if told.as_ref() != Some(&error) {
+            let error = reason(error);
+            if error != OFFLINE && told.as_ref() != Some(&error) {
                 tell(cannot(error.clone()));
                 told = Some(error);
             }

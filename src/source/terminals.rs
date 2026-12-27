@@ -13,7 +13,7 @@ use tokio::time::sleep;
 
 use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, New, News, Size, Source, State};
-use crate::machine::Machine;
+use crate::machine::{Machine, last_words};
 use crate::report::Line;
 use crate::terminal::{Answer, Ask, Record};
 
@@ -298,10 +298,7 @@ async fn last_line(errors: Option<ChildStderr>) -> String {
     if let Some(errors) = errors {
         let _ = errors.take(4096).read_to_string(&mut printed).await;
     }
-    match printed.trim().lines().last() {
-        Some(reason) => reason.trim_start_matches("Error: ").to_owned(),
-        None => "the connection ended".into(),
-    }
+    last_words(&printed).unwrap_or_else(|| "the connection ended".into())
 }
 
 fn item(record: Record) -> Item {

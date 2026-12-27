@@ -42,7 +42,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::config::{Config, Find};
 use crate::history::{KEPT_MS, Sample};
 use crate::load::Load;
-use crate::machine::Machine;
+use crate::machine::{Machine, OFFLINE};
 use crate::places;
 use crate::report::Builds;
 use crate::source::{Item, Kind, New, News, Source, sources};
@@ -126,6 +126,25 @@ pub struct Station {
     builds: Option<Builds>,
     home: String,
     places: Vec<String>,
+}
+
+impl Station {
+    /// Whether nobody can reach it now, which is no fault of anything.
+    pub fn is_offline(&self) -> bool {
+        self.errors().any(|error| error == OFFLINE)
+    }
+
+    /// Why it cannot tell what runs there.
+    pub fn trouble(&self) -> Option<&str> {
+        self.errors().next().filter(|_| !self.is_offline())
+    }
+
+    fn errors(&self) -> impl Iterator<Item = &str> {
+        self.feeds.iter().filter_map(|feed| match &feed.link {
+            Link::Down(error) => Some(&**error),
+            _ => None,
+        })
+    }
 }
 
 pub struct Feed {
@@ -785,7 +804,7 @@ impl App {
                 if self.window_of(key).is_some() {
                     self.failed.insert(key.clone(), error);
                 } else {
-                    self.message = Some(error);
+                    self.message = Some(format!("{}: {error}", key.machine));
                 }
                 self.refresh();
                 return;

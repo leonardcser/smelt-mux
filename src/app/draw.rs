@@ -212,20 +212,19 @@ fn list_rows(app: &App, height: u16) -> usize {
     usize::from(height).saturating_sub(troubles(app).len())
 }
 
-/// The machines that cannot tell what runs, and why, and those with other builds.
+/// The machines that cannot tell what runs, and why, those with other builds and
+/// those that are offline.
 fn troubles(app: &App) -> Vec<(String, Color)> {
     let troubles = app.stations.iter().filter_map(|station| {
-        let mut links = station.feeds.iter().map(|feed| &feed.link);
-        links.find_map(|link| match link {
-            Link::Down(error) => Some(format!("{}: {error}", station.machine.name)),
-            _ => None,
-        })
+        let error = station.trouble()?;
+        Some((format!("{}: {error}", station.machine.name), Color::Red))
     });
-    let troubles = troubles.map(|text| (text, Color::Red));
     let builds = app.other_builds().into_iter();
-    troubles
-        .chain(builds.map(|text| (text, Color::Yellow)))
-        .collect()
+    let builds = builds.map(|text| (text, Color::Yellow));
+    let offline = app.stations.iter().filter(|station| station.is_offline());
+    let offline: Vec<_> = offline.map(|it| it.machine.name.as_str()).collect();
+    let offline = (!offline.is_empty()).then(|| (format!("offline: {}", offline.join(", ")), DIM));
+    troubles.chain(builds).chain(offline).collect()
 }
 
 struct Painter<'a> {

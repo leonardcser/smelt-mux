@@ -5,14 +5,14 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use smelt_control::Start;
 use smelt_control::public_status::{PublicReason, PublicState, PublicStatus};
+use smelt_control::{ControlError, SessionError, Start};
 use smelt_pty::{Command, Terminal};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, Model, New, News, Plan, Size, Source, State};
-use crate::machine::Machine;
+use crate::machine::{Machine, OFFLINE, reason};
 
 /// How long to wait before asking a machine again that did not answer.
 const RETRY: Duration = Duration::from_secs(3);
@@ -68,7 +68,15 @@ impl Source for Smelt {
                     None => tell(News::Items(running.without_gone(Instant::now()))),
                     Some(Err(error)) => {
                         running = Running::default();
-                        tell(News::Lost(error.to_string()));
+                        tell(News::Lost(match error {
+                            // It fell silent, so nothing says why.
+                            SessionError::Control(ControlError::Disconnected)
+                                if !self.machine.here =>
+                            {
+                                OFFLINE.into()
+                            }
+                            error => reason(error),
+                        }));
                         sleep(RETRY).await;
                         // It says how things are now, changed or not.
                         watch = self.machine.host.watch();
@@ -126,7 +134,7 @@ impl Source for Smelt {
                 true => session.stop_now().await,
                 false => session.stop().await,
             };
-            stopped.map(drop).map_err(|error| error.to_string())
+            stopped.map(drop).map_err(reason)
         })
     }
 }
@@ -198,7 +206,7 @@ impl Smelt {
 
     async fn run(&self, start: Start) -> Result<String, String> {
         let started = self.machine.host.start(start).await;
-        let session = started.map_err(|error| error.to_string())?.session;
+        let session = started.map_err(reason)?.session;
         Ok(session.session().to_owned())
     }
 }

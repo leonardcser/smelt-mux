@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::machine::Machine;
+use crate::machine::{Machine, last_words};
 use crate::terminal::private;
 
 /// How long a machine keeps them.
@@ -99,8 +99,7 @@ impl Files {
         let received = printed.lines().last().unwrap_or_default();
         let Ok(received) = serde_json::from_str::<Vec<String>>(received) else {
             let errors = String::from_utf8_lossy(&output.stderr);
-            let reason = errors.trim().lines().last().unwrap_or("no answer");
-            return Err(reason.trim_start_matches("Error: ").to_owned());
+            return Err(last_words(&errors).unwrap_or_else(|| "no answer".into()));
         };
         let mut received = received.into_iter();
         let paths = self.paths.into_iter().map(|(path, sent)| {

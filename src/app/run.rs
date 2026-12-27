@@ -17,7 +17,7 @@ use super::draw::{Frame, draw};
 use super::state::Saved;
 use super::{App, Msg};
 use crate::config::Config;
-use crate::machine::Machine;
+use crate::machine::{Machine, reason};
 use crate::share;
 
 /// The least time between two frames.
@@ -174,7 +174,11 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
             app.usage.update(name, &query, answer);
         }
         Msg::Main(machine, job, Ok(path)) => app.work_in(machine, job, path),
-        Msg::Main(_, _, Err(error)) | Msg::Say(error) => app.message = Some(error),
+        Msg::Main(machine, _, Err(error)) => {
+            let name = &app.stations[machine].machine.name;
+            app.message = Some(format!("{name}: {error}"));
+        }
+        Msg::Say(error) => app.message = Some(error),
         Msg::Places(machine, places) => {
             app.stations[machine].places = places;
             app.offer_places();
@@ -210,7 +214,7 @@ async fn add_up(at: usize, machine: Machine, tell: UnboundedSender<Msg>) {
         let query = super::usage::query(first);
         let answer = machine.host.usage(&query).await;
         first &= answer.is_err();
-        let answer = answer.map_err(|error| error.to_string());
+        let answer = answer.map_err(reason);
         if tell.send(Msg::Usage(at, query, answer)).is_err() {
             return;
         }

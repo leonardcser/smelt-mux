@@ -11,9 +11,10 @@ use super::charts::put_bar;
 use super::{AGENT, DIM, Painter, QUIET, RULE, fg, level, load, put_all, rgb, shorten};
 use crate::app::state::now_ms;
 use crate::app::usage::Span;
-use crate::app::{Hit, Link, Station};
+use crate::app::{Hit, Station};
 use crate::history::{STEP_MS, Sample, means, within};
 use crate::load::Load;
+use crate::machine::OFFLINE;
 
 /// The rows a chart can have. It gets more than `USUAL` only of what the page
 /// leaves free.
@@ -49,7 +50,10 @@ impl Painter<'_> {
     /// The rows for all machines, with the title and the times.
     fn rows(&self, tall: u16) -> u16 {
         let stations = self.app.stations.iter();
-        let each = stations.map(|it| 1 + tall + u16::from(self.error(it).is_some()));
+        let each = stations.map(|it| match has_chart(it) {
+            true => 1 + tall + u16::from(self.error(it).is_some()),
+            false => 1,
+        });
         let gaps = (self.app.stations.len() as u16 - 1) * gap(tall);
         2 + each.sum::<u16>() + gaps
     }
@@ -87,13 +91,19 @@ impl Painter<'_> {
         let mut ends = vec![row; charts.into()];
         for (at, station) in app.stations.iter().enumerate() {
             row += if at > 0 { gap(tall) } else { 0 };
+            let name = shorten(&station.machine.name, NAMES - 2);
+            slice.put_str(2, row, &name, fg(station.color.unwrap_or(QUIET)));
+            if !has_chart(station) {
+                slice.put_str(2 + NAMES, row, OFFLINE, fg(DIM));
+                row += 1;
+                ends.fill(row);
+                continue;
+            }
             let past = means(&station.past, axis.range(), axis.cells.into());
             let shown = match hovered {
                 Some(col) => past[usize::from(col)],
                 None => station.load,
             };
-            let name = shorten(&station.machine.name, NAMES - 2);
-            slice.put_str(2, row, &name, fg(station.color.unwrap_or(QUIET)));
             let (drawn, listed): (Vec<_>, Vec<_>) = (0..)
                 .zip(measures(station))
                 .partition(|(at, measure)| *at < charts && measure.color.is_some());
@@ -117,9 +127,9 @@ impl Painter<'_> {
                 ends[usize::from(at)] = place.bottom() + u16::from(self.error(station).is_some());
             }
             row += 1 + tall;
-            if let Some(error) = self.error(station) {
+            if let Some((error, color)) = self.error(station) {
                 let error = shorten(error, room);
-                slice.put_str(2 + NAMES, row, &error, fg(Color::Red));
+                slice.put_str(2 + NAMES, row, &error, fg(color));
                 row += 1;
             }
         }
@@ -141,23 +151,29 @@ impl Painter<'_> {
         let names = names.max().unwrap_or(0);
         for (row, station) in (top..).zip(stations) {
             let col = put_all(slice, 1, row, &load(station, names), None) + 2;
-            if let Some(error) = self.error(station) {
+            if let Some((error, color)) = self.error(station) {
                 let error = shorten(error, slice.width().saturating_sub(col + 1));
-                slice.put_str(col, row, &error, fg(Color::Red));
+                slice.put_str(col, row, &error, fg(color));
             }
         }
     }
 
-    /// Why a machine cannot tell all.
-    fn error<'a>(&'a self, station: &'a Station) -> Option<&'a str> {
-        let down = station.feeds.iter().find_map(|feed| match &feed.link {
-            Link::Down(error) => Some(&**error),
-            _ => None,
-        });
+    /// Why a machine cannot tell all, and the color to say it in.
+    fn error<'a>(&'a self, station: &'a Station) -> Option<(&'a str, Color)> {
+        if station.is_offline() {
+            return Some((OFFLINE, DIM));
+        }
         let mut errors = self.app.usage.errors();
-        let error = errors.find(|(name, _)| *name == station.machine.name);
-        down.or(error.map(|(_, error)| error))
+        let usage = errors.find(|(name, _)| *name == station.machine.name);
+        // A usage query notices last that the machine is back.
+        let usage = usage.map(|(_, error)| error).filter(|it| *it != OFFLINE);
+        Some((station.trouble().or(usage)?, Color::Red))
     }
+}
+
+/// Whether there is anything to draw. An offline machine may have told nothing.
+fn has_chart(station: &Station) -> bool {
+    !station.is_offline() || !station.past.is_empty()
 }
 
 /// The blank rows between two machines with charts of `tall` rows.
