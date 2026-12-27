@@ -300,6 +300,10 @@ async fn keys_of_the_list_work_on_what_the_finder_selects() {
     esc(&mut app);
     press(&mut app, "y");
     assert_eq!(app.copied[2], "/home/me/dev/two");
+    press(&mut app, "/one");
+    esc(&mut app);
+    press(&mut app, "y");
+    assert_eq!(app.copied[3], "/home/me/dev/one");
     esc(&mut app);
     assert!(app.finder.is_none());
 

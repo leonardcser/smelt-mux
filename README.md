@@ -133,8 +133,9 @@ before its agents, but an agent comes first when you type words of its title.
 a new one.
 
 In the finder, `esc` stops typing. The keys of the list then work on what is
-selected: `y` copies its path, `a` starts an agent there. `i` types again, and
-`esc` goes back. `C-y` copies the path while you type.
+selected: `y` copies its path, `a` starts an agent there. `i` goes on with
+the search, `C-a f` starts a new one, and `esc` goes back. `C-y` copies the path
+while you type.
 
 A count repeats a move, as in `5j`. `C-g` goes back from a preview to the list.
 The mouse works everywhere.
@@ -268,6 +269,9 @@ flowchart LR
 
 All of this shares two SSH connections to each machine, one for the sessions and
 one for the rest, so a terminal that prints a lot does not slow down the agents.
+A machine that is off, asleep or out of reach shows as `offline`, and comes back
+by itself.
+
 A connection stays open for a minute after its last use. If your SSH config sets
 a `ControlPath` for the machine, that one is used instead.
 

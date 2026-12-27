@@ -275,7 +275,11 @@ impl App {
             return false;
         };
         match command {
-            Command::Find | Command::Type => finder.typing = true,
+            Command::Find => {
+                finder.change(String::clear);
+                finder.typing = true;
+            }
+            Command::Type => finder.typing = true,
             Command::Open => self.accept(),
             Command::Close => self.leave_finder(),
             // Its rows have an order of their own, and no groups.
