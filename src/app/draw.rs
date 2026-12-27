@@ -1000,12 +1000,12 @@ impl App {
 
 /// How an agent is: `●` works, or has news in violet, `○` waits for something
 /// it started, or idles in grey, `◌` idles while processes of it still run, `?`
-/// needs its user, in violet until they have seen it, and `✓` is done.
+/// needs its user, and `✓` is done.
 fn glyph(item: &Item, status: Status, selected: bool) -> (char, Color) {
     let idles = matches!(item.state, State::Idle | State::Completed | State::Ended(_));
     let color = match status {
         Status { stashed: true, .. } if !selected => DIM,
-        Status { unread: true, .. } => UNREAD,
+        _ if status.unread || item.state == State::NeedsYou => UNREAD,
         _ if !idles || item.background => WORKING,
         _ if selected => Color::White,
         _ => Color::DarkGrey,

@@ -115,8 +115,7 @@ The mark of an agent says how it is:
 | orange `●` | It works                                                     |
 | orange `○` | It waits for something it started, and goes on by itself      |
 | orange `◌` | It is done, and processes it started still run               |
-| violet `?` | It asks you something                                        |
-| orange `?` | It still waits for your answer, and you have seen that       |
+| violet `?` | It waits for your answer                                     |
 | violet `●` | It finished something you have not seen                      |
 | grey `○`   | It is done                                                   |
 | `✓`        | Its whole task is done                                       |
