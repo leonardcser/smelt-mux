@@ -8,7 +8,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::charts::put_bar;
-use super::{AGENT, DIM, Painter, QUIET, RULE, fg, level, load, put_all, shorten};
+use super::{AGENT, DIM, Painter, QUIET, RULE, fg, level, load, put_all, rgb, shorten};
 use crate::app::state::now_ms;
 use crate::app::usage::Span;
 use crate::app::{Hit, Link, Station};
@@ -25,6 +25,9 @@ const SCALE: u16 = 5;
 const GAP: u16 = 3;
 /// The cells of a chart that is still worth a look.
 const LEAST: u16 = 32;
+/// The processor has the color of an agent.
+const MEMORY: Color = rgb(135, 175, 215);
+const GPU: Color = rgb(175, 135, 175);
 /// By when every machine has told of a sample.
 const TOLD_MS: u64 = 40 * 1000;
 
@@ -59,7 +62,7 @@ impl Painter<'_> {
         let most = app
             .stations
             .iter()
-            .map(|it| measures(it).filter(|it| it.has_chart).count() as u16);
+            .map(|it| measures(it).filter(|it| it.color.is_some()).count() as u16);
         let charts = most.max().unwrap_or(0).min(room / (SCALE + LEAST + GAP));
         let tall = self.tall(slice.height().saturating_sub(top), TALL[0]);
         let Some(tall) = tall.filter(|_| charts > 0) else {
@@ -93,7 +96,7 @@ impl Painter<'_> {
             slice.put_str(2, row, &name, fg(station.color.unwrap_or(QUIET)));
             let (drawn, listed): (Vec<_>, Vec<_>) = (0..)
                 .zip(measures(station))
-                .partition(|(at, measure)| *at < charts && measure.has_chart);
+                .partition(|(at, measure)| *at < charts && measure.color.is_some());
             for (row, (_, measure)) in (row + 1..=row + tall).zip(listed) {
                 let col = slice.put_str(2, row, &format!("{:<4}", measure.name), fg(DIM));
                 put_level(slice, (col, row), measure.used(shown));
@@ -229,9 +232,9 @@ impl Axis {
             }
             // At least one, so 0% is not the same as nothing.
             let eighths = (u64::from(used) * u64::from(tall) * 8).div_ceil(100).max(1);
-            let color = match hovered == Some(col) {
-                true => Color::White,
-                false => AGENT,
+            let color = match measure.color {
+                Some(color) if hovered != Some(col) => color,
+                _ => Color::White,
             };
             put_bar(slice, cell, eighths, color);
         }
@@ -269,10 +272,10 @@ impl Axis {
     }
 }
 
-/// What to show of a machine.
+/// What to show of a machine. Without a color it has no chart.
 struct Measure {
     name: &'static str,
-    has_chart: bool,
+    color: Option<Color>,
     of: fn(&Load) -> Option<u8>,
 }
 
@@ -303,18 +306,14 @@ impl Measure {
 fn measures(station: &Station) -> impl Iterator<Item = Measure> {
     let past = station.past.iter().map(|sample| &sample.load);
     let has_gpu = past.chain(&station.load).any(|load| load.gpu.is_some());
-    let measure = |name, has_chart, of| Measure {
-        name,
-        has_chart,
-        of,
-    };
+    let measure = |name, color, of| Measure { name, color, of };
     let first = [
-        measure("cpu", true, |load| Some(load.cpu)),
-        measure("mem", true, |load| Some(load.memory)),
+        measure("cpu", Some(AGENT), |load| Some(load.cpu)),
+        measure("mem", Some(MEMORY), |load| Some(load.memory)),
     ];
-    let gpu = has_gpu.then(|| measure("gpu", true, |load| load.gpu));
-    let disk = measure("disk", false, |load| Some(load.disk));
-    let gpu_memory = has_gpu.then(|| measure("vram", false, |load| load.gpu_memory));
+    let gpu = has_gpu.then(|| measure("gpu", Some(GPU), |load| load.gpu));
+    let disk = measure("disk", None, |load| Some(load.disk));
+    let gpu_memory = has_gpu.then(|| measure("vram", None, |load| load.gpu_memory));
     first.into_iter().chain(gpu).chain([disk]).chain(gpu_memory)
 }
 
