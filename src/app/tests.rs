@@ -723,6 +723,26 @@ fn a_click_beside_the_rows_of_the_sidebar_stops_typing() {
     assert!(!app.typing);
 }
 
+#[test]
+fn the_last_project_is_the_one_that_was_in_front_before() {
+    let mut app = app();
+    let agents = [("a1", "/p"), ("a2", "/p"), ("b1", "/q"), ("c1", "/r")];
+    app.learn(0, AGENT, working_in(&agents));
+    let front = |app: &App| app.target().unwrap().id;
+    for id in ["c1", "b1", "a1", "a2"] {
+        app.show_list(Tab::Agents);
+        app.open(&key(&app, AGENT, id));
+    }
+    app.command(&Command::LastWindow);
+    assert_eq!(front(&app), "a1");
+    app.command(&Command::LastProject);
+    assert_eq!(front(&app), "b1");
+    app.command(&Command::LastProject);
+    assert_eq!(front(&app), "a1");
+    app.command(&Command::LastWindow);
+    assert_eq!(front(&app), "a2");
+}
+
 #[tokio::test]
 async fn the_list_shows_what_the_user_did_before_a_source_tells() {
     let mut app = app();

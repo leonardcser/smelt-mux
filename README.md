@@ -57,7 +57,9 @@ them.
 | `C-a i` or `M-n`            | The next agent that needs you            |
 | `C-a a`, `C-a c`            | A new agent, a new terminal              |
 | `C-a %`, `C-a "`            | Split to the right, or below             |
-| `C-a 1` to `9`, `n` `p` `l` | Another window                           |
+| `C-a 1` to `9`, `n` `p`     | Another window of the project            |
+| `C-a l`                     | The last window of the project, and back |
+| `C-a L`                     | The last project, and back               |
 | `C-a` with an arrow         | Another pane                             |
 | `C-a z`, `C-a x`            | Only this pane, end what is in it        |
 | `C-a [`                     | Scroll, select and copy with keys of vi  |

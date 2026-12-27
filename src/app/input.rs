@@ -248,11 +248,10 @@ impl App {
             Command::Usage => self.toggle_list(Tab::Usage),
             Command::Find => self.start_finder(),
             Command::NextCall(forward) => self.next_call(*forward),
-            Command::LastProject => {
-                if let Some(last) = self.saved.spaces.len().checked_sub(2) {
-                    self.go(last);
-                }
-            }
+            Command::LastProject => match self.saved.spaces.len().checked_sub(2) {
+                Some(last) => self.go(last),
+                None => self.message = Some("no last project".into()),
+            },
             Command::Work(job, checkout) => self.work(*job, *checkout),
             Command::Help => self.help = true,
             Command::Quit => self.quit = true,
@@ -333,7 +332,11 @@ impl App {
             }
             Command::SelectWindow(index) => space.select(*index),
             Command::NextWindow(forward) => space.select_next(*forward),
-            Command::LastWindow => space.select_last(),
+            Command::LastWindow => {
+                if !space.select_last() {
+                    self.message = Some("no last window".into());
+                }
+            }
             Command::RenameWindow => {
                 let window = space.window();
                 let text = window.and_then(|window| window.name.clone());

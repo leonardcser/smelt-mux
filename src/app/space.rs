@@ -24,9 +24,6 @@ pub struct Space {
     pub windows: Vec<Window>,
     #[serde(default)]
     pub active: usize,
-    /// The window that was active before.
-    #[serde(default)]
-    last: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,6 +36,10 @@ pub struct Window {
     /// The focused pane covers the others.
     #[serde(default)]
     pub zoomed: bool,
+    /// Higher the later its user left it for another window of the project, and
+    /// 0 before that.
+    #[serde(default)]
+    left: u64,
 }
 
 /// How a window is split.
@@ -89,7 +90,6 @@ impl Space {
             dir: dir.to_owned(),
             windows: Vec::new(),
             active: 0,
-            last: 0,
         }
     }
 
@@ -113,12 +113,23 @@ impl Space {
 
     pub fn select(&mut self, index: usize) {
         if index < self.windows.len() && index != self.active {
-            self.last = std::mem::replace(&mut self.active, index);
+            let latest = self.windows.iter().map(|window| window.left).max();
+            self.windows[self.active].left = latest.unwrap_or(0) + 1;
+            self.active = index;
         }
     }
 
-    pub fn select_last(&mut self) {
-        self.select(self.last);
+    /// The window that was active before.
+    fn last(&self) -> Option<usize> {
+        let others = self.windows.iter().enumerate();
+        let left = others.filter(|(at, window)| *at != self.active && window.left > 0);
+        left.max_by_key(|(_, window)| window.left).map(|(at, _)| at)
+    }
+
+    /// False when no other window was active before.
+    pub fn select_last(&mut self) -> bool {
+        let last = self.last();
+        last.inspect(|at| self.select(*at)).is_some()
     }
 
     pub fn select_next(&mut self, forward: bool) {
@@ -140,12 +151,11 @@ impl Space {
     }
 
     fn insert(&mut self, index: usize, window: Window) {
-        for known in [&mut self.active, &mut self.last] {
-            if !self.windows.is_empty() && *known >= index {
-                *known += 1;
-            }
+        if !self.windows.is_empty() && self.active >= index {
+            self.active += 1;
         }
-        self.windows.insert(index, window);
+        // It may come from another project.
+        self.windows.insert(index, Window { left: 0, ..window });
     }
 
     /// Moves the active window to `index`.
@@ -154,26 +164,23 @@ impl Space {
             let window = self.windows.remove(self.active);
             self.active = index.min(self.windows.len());
             self.windows.insert(self.active, window);
-            self.last = self.active;
         }
     }
 
-    /// Moves one window to another place. The same ones stay active.
+    /// Moves one window to another place. The same one stays active.
     pub fn shift(&mut self, from: usize, to: usize) {
         let window = self.windows.remove(from);
         self.windows.insert(to, window);
-        for index in [&mut self.active, &mut self.last] {
-            *index = match *index {
-                at if at == from => to,
-                at if from < at && at <= to => at - 1,
-                at if to <= at && at < from => at + 1,
-                at => at,
-            };
-        }
+        self.active = match self.active {
+            at if at == from => to,
+            at if from < at && at <= to => at - 1,
+            at if to <= at && at < from => at + 1,
+            at => at,
+        };
     }
 
     /// Puts the panes of `keys` in this order, each in the place of another. What
-    /// else is there stays where it is, and the same windows stay active.
+    /// else is there stays where it is, and the same window stays active.
     pub fn arrange(&mut self, keys: &[Key]) {
         let mut windows: Vec<usize> = Vec::new();
         for at in keys.iter().filter_map(|key| self.position(key)) {
@@ -187,14 +194,11 @@ impl Space {
         let mut places = windows.clone();
         places.sort_unstable();
         let known = self.windows.clone();
-        let (active, last) = (self.active, self.last);
+        let active = self.active;
         for (from, to) in windows.into_iter().zip(places) {
             self.windows[to] = known[from].clone();
             if from == active {
                 self.active = to;
-            }
-            if from == last {
-                self.last = to;
             }
         }
     }
@@ -203,19 +207,15 @@ impl Space {
         if index >= self.windows.len() {
             return;
         }
-        self.windows.remove(index);
-        if self.last > index {
-            self.last -= 1;
-        }
         if self.active == index {
             // Back to where one came from, like tmux.
-            self.active = self.last;
-        } else if self.active > index {
+            self.active = self.last().unwrap_or(index);
+        }
+        self.windows.remove(index);
+        if self.active > index {
             self.active -= 1;
         }
-        let end = self.windows.len().saturating_sub(1);
-        self.active = self.active.min(end);
-        self.last = self.last.min(end);
+        self.active = self.active.min(self.windows.len().saturating_sub(1));
     }
 
     /// Takes the pane of `key` out, with its window if it was the only one.
@@ -282,6 +282,7 @@ impl From<Pane> for Window {
             focus: pane.key.clone(),
             panes: Node::Pane(pane),
             zoomed: false,
+            left: 0,
         }
     }
 }
@@ -560,6 +561,34 @@ mod tests {
         space.close(0);
         space.close(0);
         assert_eq!(show(&space), "");
+    }
+
+    #[test]
+    fn the_last_window_is_known_whatever_moves_or_closes() {
+        let mut space = Space::new("m", "p", "/");
+        for id in ["a", "b", "c", "d"] {
+            space.add(pane(id), true);
+        }
+        assert!(!space.select_last());
+        for index in [1, 3, 2] {
+            space.select(index);
+        }
+        assert_eq!(show(&space), "A B C* D");
+        space.move_to(0);
+        assert!(space.select_last());
+        assert_eq!(show(&space), "C A B D*");
+        space.shift(0, 2);
+        space.add(pane("e"), false);
+        space.remove(&key("a"));
+        space.select_last();
+        assert_eq!(show(&space), "B C* D E");
+        space.remove(&key("c"));
+        assert_eq!(show(&space), "B D* E");
+        space.select_last();
+        assert_eq!(show(&space), "B* D E");
+        space.remove(&key("d"));
+        assert_eq!(show(&space), "B* E");
+        assert!(!space.select_last());
     }
 
     #[test]
