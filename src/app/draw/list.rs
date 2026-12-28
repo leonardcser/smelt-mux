@@ -10,7 +10,7 @@ use smelt_term::grid::GridSlice;
 use super::text::{age, put_end, put_input, shorten};
 use super::{
     AGENT, DIM, HIGH, LEFT, LOW, MATCH, MAX, MEDIUM, Painter, QUIET, RULE, SELECTED, TERMINAL,
-    TREE, ULTRA, UNREAD, WORKING, WORKTREE, fg, list_rows, scrolled, troubles,
+    TREE, ULTRA, UNREAD, WORKING, WORKTREE, fg, finder_rows, list_rows, troubles,
 };
 use crate::app::finder::{Candidate, Place, Scope, matched};
 use crate::app::rows::{Row, Section, Tab};
@@ -147,9 +147,11 @@ impl Painter<'_> {
         };
         let (width, height) = (slice.width(), slice.height());
         // The best is at the bottom, next to the query.
-        let rows = height.saturating_sub(2);
-        let top = scrolled(finder.found.len(), finder.cursor, rows.into(), 0);
-        for (up, at) in (top..finder.found.len()).take(rows.into()).enumerate() {
+        let rows = finder_rows(height);
+        for (up, at) in (finder.bottom..finder.found.len())
+            .take(rows.into())
+            .enumerate()
+        {
             let row = rows - 1 - up as u16;
             let Some(found) = finder.at(at) else { break };
             let place = Rect::new(0, row, width, 1);

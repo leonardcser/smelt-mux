@@ -63,6 +63,8 @@ pub struct Finder {
     /// The candidates that match, the best first.
     pub found: Vec<usize>,
     pub cursor: usize,
+    /// Index of the visible match nearest the query.
+    pub bottom: usize,
     /// The query that the machines search for, and those searches.
     pub searched: String,
     pub searches: JoinSet<()>,
@@ -105,6 +107,7 @@ impl Finder {
             candidates: Vec::new(),
             found: Vec::new(),
             cursor: 0,
+            bottom: 0,
             searched: String::new(),
             searches: JoinSet::new(),
             said: HashSet::new(),
@@ -152,6 +155,11 @@ impl Finder {
         self.said.clear();
         self.rank();
         self.cursor = 0;
+        self.bottom = 0;
+    }
+
+    pub fn scroll(&mut self, rows: usize) {
+        self.bottom = super::draw::scrolled(self.found.len(), self.cursor, rows, self.bottom);
     }
 
     /// Moves the cursor down by rows. The best match is the lowest one.
@@ -472,6 +480,20 @@ mod tests {
             title: None,
             near,
             once_typed: false,
+        }
+    }
+
+    #[test]
+    fn the_finder_scrolls_only_at_the_edges() {
+        let candidates = (0..6).map(|i| candidate(&i.to_string(), 0)).collect();
+        let mut finder = Finder::new(Scope::Places, candidates, false);
+        finder.step(-4);
+        finder.scroll(3);
+        assert_eq!(finder.bottom, 2);
+        for (cursor, bottom) in [(3, 2), (2, 2), (1, 1), (0, 0)] {
+            finder.step(1);
+            finder.scroll(3);
+            assert_eq!((finder.cursor, finder.bottom), (cursor, bottom));
         }
     }
 

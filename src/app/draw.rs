@@ -95,8 +95,16 @@ pub fn draw<W: Write>(
     if resize(app, &shown) {
         return Ok(Frame::Held);
     }
-    let list = surface.paint_rect(LIST).map_or(0, |rect| rect.height);
-    app.top = scrolled(app.rows.len(), app.cursor, list_rows(app, list), app.top);
+    if let Some(rect) = surface.paint_rect(LIST) {
+        if let Some(finder) = &mut app.finder {
+            finder.scroll(finder_rows(rect.height).into());
+        } else {
+            // Keep the first group heading in view when its first item is selected.
+            let top = if app.cursor <= 1 { 0 } else { app.top };
+            let rows = list_rows(app, rect.height);
+            app.top = scrolled(app.rows.len(), app.cursor, rows, top);
+        }
+    }
     let mut hits = HitRegistry::new();
     let mut painter = Painter {
         app,
@@ -189,12 +197,19 @@ fn layout(app: &App) -> LayoutTree {
 }
 
 /// The first row to show, so `cursor` is in view.
-fn scrolled(count: usize, cursor: usize, height: usize, top: usize) -> usize {
-    let last = count.saturating_sub(height);
-    let above = (cursor + 1).saturating_sub(height);
-    // The head of the first group stays in view.
-    let below = if cursor <= 1 { 0 } else { cursor };
-    top.clamp(above, below.max(above)).min(last)
+pub(super) fn scrolled(count: usize, cursor: usize, height: usize, offset: usize) -> usize {
+    if height == 0 {
+        return offset;
+    }
+    let first = (cursor + 1).saturating_sub(height);
+    offset
+        .clamp(first, cursor)
+        .min(count.saturating_sub(height))
+}
+
+fn finder_rows(height: u16) -> u16 {
+    // Reserve the separator and query line.
+    height.saturating_sub(2)
 }
 
 fn list_rows(app: &App, height: u16) -> usize {
