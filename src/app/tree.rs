@@ -9,16 +9,17 @@ use super::state::Status;
 use super::{App, Item};
 use crate::source::State;
 
+/// The ID of the agent that started `item`. Its address may name a machine first.
+pub fn starter_id(item: &Item) -> Option<&str> {
+    item.started_by.as_deref()?.rsplit('/').next()
+}
+
 impl App {
     /// Finds the agents that started others, on any machine.
     pub fn find_starters(&mut self) {
         let agents = || self.agents();
         let by_id: BTreeMap<_, _> = agents().map(|(key, _)| (&*key.id, key)).collect();
-        let starter = |item: &Item| {
-            let address = item.started_by.as_deref()?;
-            let id = address.rsplit('/').next()?;
-            by_id.get(id).copied()
-        };
+        let starter = |item: &Item| by_id.get(starter_id(item)?).copied();
         let mut starters: BTreeMap<Key, Key> = agents()
             .filter_map(|(key, item)| Some((key.clone(), starter(item)?.clone())))
             .collect();

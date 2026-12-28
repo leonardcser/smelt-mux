@@ -1,5 +1,6 @@
 //! The agents of before, which the finder offers to go on with.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use tokio::time::sleep;
 use super::finder::{Candidate, Place, Scope};
 use super::space::Key;
 use super::state::now_ms;
+use super::tree::starter_id;
 use super::{App, Msg};
 use crate::source::{Item, Kind, Past};
 
@@ -66,11 +68,14 @@ impl App {
         past.ended_at_ms = now_ms();
     }
 
-    /// Those that ended, the last one first. What another agent started shows only
-    /// once something is typed.
+    /// Those that ended, the last one first. One that hung below another agent shows
+    /// only once something is typed.
     pub fn past_candidates(&self, scope: Scope) -> Vec<Candidate> {
         let mut past: Vec<_> = self.past.iter().collect();
-        let runs: std::collections::HashSet<_> = self.agents().map(|(key, _)| key).collect();
+        let runs: HashSet<_> = self.agents().map(|(key, _)| key).collect();
+        let known = runs.iter().copied().chain(self.past.keys());
+        let known: HashSet<_> = known.map(|key| &*key.id).collect();
+        let is_below = |item: &Item| starter_id(item).is_some_and(|id| known.contains(id));
         past.retain(|(key, _)| !runs.contains(key));
         past.sort_by_key(|(_, past)| std::cmp::Reverse(past.ended_at_ms));
         let candidates = past.into_iter().enumerate().map(|(rank, (key, past))| {
@@ -80,7 +85,7 @@ impl App {
                 title: Some(project.len()),
                 near: LATELY / (rank as u32 + 8),
                 place: Place::Past(key.clone()),
-                once_typed: scope == Scope::Places || past.item.started_by.is_some(),
+                once_typed: scope == Scope::Places || is_below(&past.item),
             }
         });
         candidates.collect()
