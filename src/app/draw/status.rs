@@ -6,7 +6,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::text::{put_input, put_right, shorten};
-use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, UNREAD, fg, level};
+use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, UNREAD, fg, level, load};
 use crate::app::finder::Scope;
 use crate::app::keys::{Command, Job, Place as Works, label};
 use crate::app::overlay::{Ask, Overlay};
@@ -112,6 +112,29 @@ impl Painter<'_> {
             return;
         }
         let hints = self.hints();
+        if app.screen == Screen::List && app.tab != Tab::Usage {
+            let selected = app.target().map(|key| key.machine);
+            let mut stations: Vec<_> = app.stations.iter().filter(|s| s.load.is_some()).collect();
+            stations.sort_by_key(|s| Some(&s.machine.name) != selected.as_ref());
+            let mut stats = Vec::new();
+            let mut room = slice.width().saturating_sub(col + 2);
+            for station in stations {
+                let parts = load(station, 0);
+                let width = parts.iter().map(|(s, _)| display_width(s)).sum::<u16>();
+                if width <= room {
+                    stats.extend(parts);
+                    room -= width;
+                }
+            }
+            if !stats.is_empty() {
+                let mut both = hints;
+                both.extend(stats.iter().cloned());
+                if !put_right(slice, col, &both) {
+                    put_right(slice, col, &stats);
+                }
+                return;
+            }
+        }
         let mut status = self.connection();
         if !status.is_empty() {
             let end = status.len();

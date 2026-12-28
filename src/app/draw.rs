@@ -148,7 +148,7 @@ pub fn draw<W: Write>(
         } else {
             // Keep the first group heading in view when its first item is selected.
             let top = if app.cursor <= 1 { 0 } else { app.top };
-            let rows = list_rows(app, rect.height, troubles(app).len());
+            let rows = usize::from(rect.height).saturating_sub(troubles(app).len());
             app.top = scrolled(app.rows.len(), app.cursor, rows, top);
         }
     }
@@ -324,17 +324,6 @@ pub(super) fn scrolled(count: usize, cursor: usize, height: usize, offset: usize
 fn finder_rows(height: u16) -> u16 {
     // Reserve the separator and query line.
     height.saturating_sub(2)
-}
-
-/// Keep at least half of the sidebar for the list.
-fn list_rows(app: &App, height: u16, notices: usize) -> usize {
-    let room = usize::from(height).saturating_sub(notices);
-    let count = app.stations.len();
-    if count * 2 <= room / 2 {
-        room - count * 2
-    } else {
-        room - count.min(room / 2)
-    }
 }
 
 /// The machines that cannot tell what runs, and why, what is old and which
@@ -568,7 +557,11 @@ async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
         }
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    assert!(render(&app, LIST, 20).contains("cpu 99% mem 98% disk 94%"));
+    app.show_list(Tab::Agents);
+    assert!(!render(&app, LIST, 20).contains("cpu 99%"));
+    assert!(render(&app, STATUS, 1).ends_with("cpu 99% mem 98% disk 94%"));
+    app.show_list(Tab::Usage);
+    assert!(!render(&app, STATUS, 1).contains('%'));
     app.open(&Key {
         machine,
         source,

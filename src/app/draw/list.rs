@@ -7,10 +7,10 @@ use smelt_term::display_width;
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
-use super::text::{age, put_all, put_end, put_input, shorten};
+use super::text::{age, put_end, put_input, shorten};
 use super::{
     AGENT, DIM, HIGH, LEFT, LOW, MATCH, MAX, MEDIUM, Painter, QUIET, RULE, SELECTED, TERMINAL,
-    TREE, ULTRA, UNREAD, WORKING, WORKTREE, fg, finder_rows, list_rows, troubles,
+    TREE, ULTRA, UNREAD, WORKING, WORKTREE, fg, finder_rows, troubles,
 };
 use crate::app::finder::{Candidate, Place, Scope, matched};
 use crate::app::rows::{Row, Section, Tab};
@@ -34,33 +34,8 @@ impl Painter<'_> {
         let app = self.app;
         let width = slice.width();
         let notices = troubles(app);
-        let height = list_rows(app, slice.height(), notices.len());
-        let bottom = usize::from(slice.height()).saturating_sub(notices.len());
-        let rows = bottom - height;
-        let stacked = rows > app.stations.len();
-        let mut row = height as u16;
-        for station in app.stations.iter().take(rows) {
-            let name = shorten(&station.machine.name, width.saturating_sub(2));
-            let end = slice.put_str(1, row, &name, fg(station.color.unwrap_or(QUIET)));
-            let col = if stacked {
-                row += 1;
-                1
-            } else {
-                end
-            };
-            if station.load.is_some() {
-                put_all(slice, col, row, &super::readings(station), None);
-            } else {
-                let state = if station.is_offline() {
-                    " offline"
-                } else {
-                    " connecting"
-                };
-                slice.put_str(col, row, state, fg(DIM));
-            }
-            row += 1;
-        }
-        for (row, (trouble, color)) in (bottom as u16..).zip(notices) {
+        let height = usize::from(slice.height()).saturating_sub(notices.len());
+        for (row, (trouble, color)) in (height as u16..).zip(notices) {
             let trouble = shorten(&trouble, width.saturating_sub(2));
             slice.put_str(1, row, &trouble, fg(color));
         }
