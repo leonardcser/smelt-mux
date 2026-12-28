@@ -7,6 +7,7 @@
 mod changes;
 mod draw;
 mod finder;
+mod history;
 mod input;
 mod keys;
 mod question;
@@ -39,17 +40,17 @@ use smelt_term::layout::{Axis, SplitResizeMode, SplitSize};
 use smelt_term::{HitRegistry, ResolvedLayout, Split, SplitOptions};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::config::{Config, Find};
+use crate::config::{Checkout, Config, Find};
 use crate::history::{KEPT_MS, Sample};
 use crate::load::Load;
 use crate::machine::{Machine, OFFLINE};
 use crate::places;
 use crate::report::Builds;
-use crate::source::{Item, Kind, New, News, Source, sources};
+use crate::source::{Item, Kind, New, News, Past, Source, sources};
 
 use changes::Change;
 use finder::{Finder, Place};
-use keys::{Checkout, Job, Keymap, Stroke};
+use keys::{Job, Keymap, Stroke};
 use question::Question;
 use rows::{Entry, Row, Section, Tab, Twig};
 use space::{Key, Pane, Space, Window};
@@ -107,8 +108,12 @@ pub enum Msg {
     /// Its ID and its directory.
     Started(Key, Result<(New, String), String>),
     Revived(Key, Result<String, String>),
-    /// Whether it had to stop now.
-    Stopped(Key, Result<(), String>),
+    /// Whether it had to stop whatever it did, and why it did not.
+    Stopped(Key, bool, Result<(), String>),
+    /// The agents that a feed of a machine can bring back.
+    Past(usize, usize, Vec<Past>),
+    /// Those in which this text was said.
+    Said(String, Vec<Key>),
     /// What to paste for the files that this upload took.
     Uploaded(tokio::task::Id, Result<String, String>),
     Usage(usize, UsageQuery, Result<Vec<UsageGroup>, String>),
@@ -231,6 +236,8 @@ pub struct App {
     pub keys: Keymap,
     pub saved: Saved,
     pub items: BTreeMap<Key, Item>,
+    /// The agents of before, some of which may run.
+    past: BTreeMap<Key, Past>,
     pub views: Views,
     pub usage: Usage,
     pub period: Period,
@@ -379,6 +386,7 @@ impl App {
             keys,
             saved,
             items: BTreeMap::new(),
+            past: BTreeMap::new(),
             views: Views::default(),
             usage: Usage::default(),
             period: Period::Month,
@@ -570,7 +578,7 @@ impl App {
                 let at = spaces.position(|space| space.is(machine, project))?;
                 Some(Row::Space(at))
             }
-            Place::Directory { .. } => None,
+            Place::Directory { .. } | Place::Past(_) => None,
         }
     }
 
@@ -724,7 +732,7 @@ impl App {
         let panes: HashSet<_> = self.panes().map(|pane| pane.key.clone()).collect();
         self.saved.keep(&name, source, |id| {
             let is = |key: &Key| is_ours(key) && key.id == id;
-            let stopped = self.done.iter().filter_map(Change::stopped);
+            let stopped = self.done.iter().filter_map(Change::closed);
             let known = told.keys().chain(&panes).chain(self.expected.keys());
             let mut known = known.chain(stopped);
             known.any(is)
@@ -905,7 +913,7 @@ impl App {
         }
         // The user ended it before it was back.
         if self.stopping.contains_key(&new) {
-            self.stop(&new);
+            self.stop(&new, true);
         }
         self.refresh();
     }
@@ -1041,6 +1049,27 @@ impl App {
         let row = kept.or_else(|| self.nearest_row());
         self.rest_on(row.as_ref().or(stops.first()));
         self.offer_places();
+    }
+
+    /// Fill the first vacated line in this project. At its end, move up
+    /// before crossing into the next project.
+    fn after_removal(&self, leaves: impl Fn(&Key) -> bool) -> Option<Row> {
+        let current = self.rows.get(self.cursor)?.agent()?;
+        if !leaves(current) {
+            return None;
+        }
+        let first = self
+            .rows
+            .iter()
+            .position(|row| row.agent().is_some_and(&leaves))?;
+        let (above, below) = self.rows.split_at(first);
+        let mut group = below.iter().take_while(|row| row.agent().is_some());
+        let stays = |row: &&Row| row.agent().is_some_and(|key| !leaves(key));
+        group
+            .find(stays)
+            .or_else(|| above.iter().rev().find(stays))
+            .or_else(|| below.iter().find(stays))
+            .cloned()
     }
 
     /// The row to select at the cursor, or else the closest one.
@@ -1192,6 +1221,7 @@ impl App {
                 }
             }
             Job::CopyPath => self.copy_path(path),
+            Job::Act(action) => self.act(action, at, path),
         }
     }
 
@@ -1214,9 +1244,11 @@ impl App {
         panes.find(is_there).cloned()
     }
 
-    /// Ends agents and terminals, whatever they do, and closes their panes.
-    fn end(&mut self, keys: &[Key]) {
+    /// Ends agents and terminals, and closes their panes. An agent that would lose
+    /// something goes on, unless all have to end `now`.
+    fn end(&mut self, keys: &[Key], now: bool) {
         let screen = self.screen;
+        let next = self.after_removal(|key| keys.contains(key) && !self.is_out_of_hand(key));
         let target = self
             .target()
             .map(|key| self.home(self.subject(&key)).clone());
@@ -1227,25 +1259,34 @@ impl App {
                 continue;
             }
             let home = self.home(&agent).clone();
+            let asleep = self.item(&agent).filter(|_| self.sleeping(&agent)).cloned();
             self.saved.forget(&agent);
             if self.items.contains_key(&agent) || self.fresh.contains(&agent) {
-                self.stop(&agent);
+                self.stop(&agent, now);
             } else if self.starting.contains_key(&home) || self.reviving.contains(&home) {
                 // It stops once it has started.
                 self.stopping.insert(home.clone(), self.window_of(&home));
             } else {
                 self.drop_view(&home);
+                if let Some(item) = asleep.filter(|_| self.is_agent(&agent)) {
+                    self.note_past(&agent, &item);
+                    self.done.push(Change::Dropped(agent, Box::new(item)));
+                    self.undone.clear();
+                }
             }
             self.close_pane(&home);
             if target.as_ref() == Some(&home) {
                 self.closed = Some((home, screen));
             }
         }
+        if let Some(next) = next {
+            self.select(&next);
+        }
         self.refresh();
     }
 
     /// Stops an agent or a terminal. The terminal that shows an agent ends too.
-    fn stop(&mut self, key: &Key) {
+    fn stop(&mut self, key: &Key, now: bool) {
         let Some(feed) = self.feed(key) else { return };
         let source = Arc::clone(&feed.source);
         let home = self.home(key).clone();
@@ -1257,24 +1298,26 @@ impl App {
         self.stopping.insert(home.clone(), window);
         self.stopping.insert(key.clone(), window);
         // Nothing is left of one in which nothing was said.
-        if let Some(item) = self.item(&key).filter(|item| !item.unused) {
-            let stopped = Change::Stopped(key.clone(), Box::new(item.clone()));
-            self.done.push(stopped);
+        if let Some(item) = self.item(&key).filter(|item| !item.unused).cloned() {
+            if self.is_agent(&key) {
+                self.note_past(&key, &item);
+            }
+            self.done.push(Change::Stopped(key.clone(), Box::new(item)));
             self.undone.clear();
         }
         tokio::spawn(async move {
-            let mut result = source.stop(&key.id).await;
+            let mut result = source.stop(&key.id, now).await;
             if let Some(around) = around {
-                result = around.stop(&home.id).await;
+                result = around.stop(&home.id, now).await;
             }
-            let _ = tell.send(Msg::Stopped(key, result));
+            let _ = tell.send(Msg::Stopped(key, now, result));
         });
     }
 
     /// Something still runs that was to stop. It gets back the window it had,
     /// which `opens` if its user was there.
     fn take_back(&mut self, key: &Key, opens: bool) {
-        self.done.retain(|change| change.stopped() != Some(key));
+        self.done.retain(|change| change.closed() != Some(key));
         if self.is_agent(key)
             && let Some(item) = self.items.get(key).filter(|item| !item.unused)
         {
@@ -1312,20 +1355,14 @@ impl App {
         });
     }
 
-    /// Runs a command of the config in the directory of what is selected.
-    fn act(&mut self, action: usize) {
+    /// Runs a command of the config in a directory of a machine.
+    fn act(&mut self, action: usize, at: usize, cwd: String) {
         let action = &self.keys.actions[action];
         let title = match &*action.description {
             "" => action.cmd.clone(),
             about => about.to_owned(),
         };
-        let Some((machine, cwd)) = self.directory() else {
-            return;
-        };
-        let Some(station) = self.station(&machine) else {
-            return;
-        };
-        let program = station.machine.program(Program {
+        let program = self.stations[at].machine.program(Program {
             argv: ["sh", "-c", &action.cmd].map(str::to_owned).to_vec(),
             cwd: Some(cwd),
             ..Program::default()
@@ -1382,6 +1419,7 @@ impl App {
     /// Runs the programs for what is in view. Returns when to look again, if
     /// nothing happens before.
     pub fn settle(&mut self) -> Option<Duration> {
+        self.search_past();
         self.follow();
         self.drop_ended();
         let (visible, focus) = self.in_view();

@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use smelt_control::public_status::{PublicReason, PublicState, PublicStatus};
-use smelt_control::{ControlError, SessionError, Start};
+use smelt_control::{ControlError, SavedSession, SessionError, Start};
 use smelt_pty::{Command, Terminal};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::ready::{Ready, Waits};
-use super::{Events, Item, Kind, Later, Model, New, News, Plan, Size, Source, State};
+use super::{Events, Item, Kind, Later, Model, New, News, Past, Plan, Size, Source, State};
 use crate::machine::{Machine, OFFLINE, reason, retry_after};
 
 /// How long to wait before asking a machine again that did not answer.
@@ -129,11 +129,29 @@ impl Source for Smelt {
         }))
     }
 
-    fn stop(&self, id: &str) -> Later<'_, Result<(), String>> {
+    fn stop(&self, id: &str, now: bool) -> Later<'_, Result<(), String>> {
         let session = self.machine.host.session(id);
         Box::pin(async move {
-            let stopped = session.stop_now().await;
+            let stopped = match now {
+                true => session.stop_now().await,
+                false => session.stop().await,
+            };
             stopped.map(drop).map_err(reason)
+        })
+    }
+
+    fn past(&self) -> Later<'_, Result<Vec<Past>, String>> {
+        Box::pin(async move {
+            let saved = self.machine.host.saved(None).await.map_err(reason)?;
+            Ok(saved.into_iter().map(past).collect())
+        })
+    }
+
+    fn search(&self, text: &str) -> Later<'_, Result<Vec<String>, String>> {
+        let text = text.to_owned();
+        Box::pin(async move {
+            let found = self.machine.host.search(&text).await.map_err(reason)?;
+            Ok(found.into_iter().map(|found| found.session).collect())
         })
     }
 }
@@ -207,6 +225,32 @@ impl Smelt {
         let started = self.machine.host.start(start).await;
         let session = started.map_err(reason)?.session;
         Ok(session.session().to_owned())
+    }
+}
+
+fn past(saved: SavedSession) -> Past {
+    // Until a session has a title, its first message says what it is about.
+    let is_named = |title: &String| !title.eq_ignore_ascii_case("untitled");
+    let title = saved.title.filter(is_named).or(saved.subtitle);
+    let title = title
+        .as_deref()
+        .and_then(|title| title.trim().lines().next());
+    let title = title
+        .filter(|title| !title.is_empty())
+        .unwrap_or("untitled");
+    Past {
+        title: title.to_owned(),
+        ended_at_ms: saved.ended.map_or(saved.updated_at_ms, |end| end.at_ms),
+        item: Item {
+            id: saved.id,
+            name: saved.slug.unwrap_or_else(|| title.to_owned()),
+            project: saved.project.map_or_else(String::new, |it| it.name),
+            cwd: saved.cwd.unwrap_or_default(),
+            worktree: saved.worktree.unwrap_or_default(),
+            created_at_ms: saved.created_at_ms,
+            started_by: saved.started_by,
+            ..Item::default()
+        },
     }
 }
 

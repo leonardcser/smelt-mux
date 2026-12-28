@@ -190,7 +190,9 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
         Msg::View(event) => app.view_event(event),
         Msg::Started(key, result) => app.started(&key, result),
         Msg::Revived(key, result) => app.revived(&key, result),
-        Msg::Stopped(key, result) => app.stopped(&key, result),
+        Msg::Stopped(key, now, result) => app.stopped(&key, now, result),
+        Msg::Past(machine, feed, past) => app.learn_past(machine, feed, past),
+        Msg::Said(text, keys) => app.learn_said(&text, keys),
         Msg::Uploaded(id, result) => app.uploaded(id, result),
         Msg::Usage(machine, query, answer) => {
             let name = &app.stations[machine].machine.name;

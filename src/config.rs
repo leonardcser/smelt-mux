@@ -21,12 +21,44 @@ pub struct Config {
     /// The key that starts the ones for windows and splits.
     pub prefix: Option<String>,
     /// Keys that work in front of every program, and what they do.
-    pub keys: BTreeMap<String, String>,
+    pub keys: BTreeMap<String, Bound>,
     /// The same for the list.
-    pub list: BTreeMap<String, String>,
+    pub list: BTreeMap<String, Bound>,
     /// Commands to run in the directory of what is selected, by key.
     pub actions: BTreeMap<String, Action>,
     pub find: Find,
+}
+
+/// What a key does.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "toml::Value")]
+pub enum Bound {
+    /// The command of this name.
+    Command(String),
+    /// Nothing, not even what it does by default.
+    Nothing,
+}
+
+impl TryFrom<toml::Value> for Bound {
+    type Error = &'static str;
+
+    fn try_from(value: toml::Value) -> Result<Self, Self::Error> {
+        match value {
+            toml::Value::String(name) => Ok(Self::Command(name)),
+            toml::Value::Boolean(false) => Ok(Self::Nothing),
+            _ => Err("a key takes the name of a command, or false for none"),
+        }
+    }
+}
+
+/// Which directory of a repository to work in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Checkout {
+    #[default]
+    Selected,
+    /// Of the repository that a linked worktree belongs to.
+    Main,
 }
 
 /// A command that a key opens over everything else.
@@ -36,6 +68,9 @@ pub struct Action {
     pub cmd: String,
     #[serde(default)]
     pub description: String,
+    /// Where it runs.
+    #[serde(default)]
+    pub checkout: Checkout,
 }
 
 /// Which directories the finder offers besides the projects.

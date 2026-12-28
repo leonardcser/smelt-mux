@@ -11,11 +11,13 @@ use smelt_term::layout::SplitSize;
 use smelt_term::{SplitPane, Surface, WheelLatch};
 
 use super::draw::PANES;
-use super::keys::{Checkout, Command, Match, Stroke};
+use super::finder::Scope;
+use super::keys::{Command, Match, Stroke};
 use super::rows::{Row, Tab};
 use super::space::{Direction, Key, Space, Window};
 use super::state::Mark;
 use super::{App, Ask, Hit, Prompt, Reading, Screen, Spot};
+use crate::config::Checkout;
 use crate::source::Kind;
 
 /// How long the prefix still counts after a key that may repeat, like in tmux.
@@ -252,7 +254,8 @@ impl App {
             Command::Agents => self.toggle_list(Tab::Agents),
             Command::Projects => self.toggle_list(Tab::Projects),
             Command::Usage => self.toggle_list(Tab::Usage),
-            Command::Find => self.start_finder(),
+            Command::Find => self.start_finder(Scope::Places),
+            Command::History => self.start_finder(Scope::Past),
             Command::NextCall(forward) => self.next_call(*forward),
             Command::LastProject => match self.saved.spaces.len().checked_sub(2) {
                 Some(last) => self.go(last),
@@ -267,7 +270,6 @@ impl App {
                     self.quit = self.screen == Screen::List;
                 }
             }
-            Command::Action(action) => self.act(*action),
             Command::OpenUrl => self.open_url(),
             command if self.list_command(command) => {}
             command => self.window_command(command),
@@ -280,7 +282,14 @@ impl App {
             return false;
         };
         match command {
-            Command::Find => {
+            Command::Find | Command::History => {
+                let scope = match command {
+                    Command::History => Scope::Past,
+                    _ => Scope::Places,
+                };
+                if finder.scope != scope {
+                    return false;
+                }
                 finder.change(String::clear);
                 finder.typing = true;
             }
@@ -363,17 +372,17 @@ impl App {
                 let panes = window.panes.all().into_iter();
                 let keys = panes.map(|pane| pane.key.clone()).collect();
                 let what = self.all_in(window);
-                self.ask_to_close(&what, keys);
+                self.close(&what, keys);
             }
             Command::CloseProject => {
                 let keys = space.panes().map(|pane| pane.key.clone()).collect();
                 let what = format!("\"{}\"", space.project);
-                self.ask_to_close(&what, keys);
+                self.close(&what, keys);
             }
             Command::ClosePane => {
                 let Some(target) = target else { return };
                 let what = format!("\"{}\"", self.name(self.subject(&target)));
-                self.ask_to_close(&what, vec![target]);
+                self.close(&what, vec![target]);
             }
             Command::BreakPane => space.break_out(),
             Command::Scroll => self.start_reading(),
@@ -677,7 +686,7 @@ impl App {
             }
             names => format!("{} of these", names.len()),
         };
-        self.ask_to_close(&what, keys);
+        self.close(&what, keys);
     }
 
     /// Goes to the next agent that wants the user to look.

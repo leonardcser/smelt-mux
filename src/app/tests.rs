@@ -70,7 +70,7 @@ impl Source for Fake {
         Box::pin(std::future::pending())
     }
 
-    fn stop(&self, _: &str) -> Later<'_, Result<(), String>> {
+    fn stop(&self, _: &str, _: bool) -> Later<'_, Result<(), String>> {
         Box::pin(std::future::pending())
     }
 }
@@ -169,7 +169,7 @@ fn a_shell_keeps_its_place_across_shutdown_and_loss_of_connection() {
     app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));
     app.learn(0, TERMINAL, items(&["a2", "b1"]));
     assert_eq!(show(&app), "b[b1] a[a1 a2]");
-    app.end(&[key(&app, TERMINAL, "a1")]);
+    app.end(&[key(&app, TERMINAL, "a1")], true);
     app.learn(0, TERMINAL, News::Lost("gone".into()));
     app.learn(0, TERMINAL, items(&["b1"]));
     assert_eq!(show(&app), "b[b1] a[a2]");
@@ -228,7 +228,7 @@ async fn sleeping_agents_are_listed_but_only_the_focused_one_restarts() {
     app.open_row();
     app.settle();
     assert_eq!(app.reviving, HashSet::from([three]));
-    app.end(std::slice::from_ref(&one));
+    app.end(std::slice::from_ref(&one), true);
     assert!(reopen(&app).item(&one).is_none());
 }
 
@@ -430,13 +430,17 @@ async fn keys_of_the_list_work_on_what_the_finder_selects() {
     esc(&mut app);
     press(&mut app, "s");
     assert_eq!(list(&app), ">a1 stashed");
-    press(&mut app, "ddy");
-    assert!(app.stopping.contains_key(&key(&app, AGENT, "b2")));
-    assert!(app.finder.unwrap().selected().is_none());
+    press(&mut app, "dd");
+    let closed = key(&app, AGENT, "b2");
+    assert!(app.stopping.contains_key(&closed));
+    assert_eq!(
+        app.finder.unwrap().selected().unwrap().place,
+        Place::Past(closed)
+    );
 }
 
 #[tokio::test]
-async fn closing_always_asks_the_same_before_anything_moves() {
+async fn closing_asks_before_interrupting_work_but_not_for_idle_agents() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));
     let News::Items(mut agents) = items(&["a2", "a3", "a4"]) else {
@@ -455,12 +459,11 @@ async fn closing_always_asks_the_same_before_anything_moves() {
     press(&mut app, "ddy");
     assert_eq!(list(&app), ">a3 a4");
     press(&mut app, "dd");
-    assert_eq!(question(&app).as_deref(), Some("close \"a3\"?"));
-    press(&mut app, "y");
+    assert!(app.question.is_none());
     assert_eq!(list(&app), ">a4");
 
     // One that runs on is selected again, and says why.
-    app.stopped(&key(&app, AGENT, "a3"), Err("offline".into()));
+    app.stopped(&key(&app, AGENT, "a3"), false, Err("offline".into()));
     assert_eq!(list(&app), ">a3 a4");
     let expected = "\"a3\" did not close: offline";
     assert_eq!(app.message.as_deref(), Some(expected));
@@ -506,26 +509,23 @@ async fn a_closed_tab_ends_its_agent_and_comes_back_if_that_fails() {
     let terminal = Terminal::spawn(command, Box::new(app.events()));
     app.views.insert(agents[1].clone(), terminal);
     app.command(&Command::ClosePane);
-    press(&mut app, "y");
     assert_eq!(show(&app), "a[a1 a3]");
     assert_eq!(app.agents().count(), 2);
     // What was typed is still there, and so is the user.
-    app.stopped(&agents[1], Err("offline".into()));
+    app.stopped(&agents[1], false, Err("offline".into()));
     assert_eq!(show(&app), "a[a1 a2 a3]");
     assert!(app.views.get(&agents[1]).is_some());
     assert_eq!(app.target(), Some(agents[1].clone()));
 
     // Unless that one went on with something else.
     app.command(&Command::ClosePane);
-    press(&mut app, "y");
     app.input(&mut Surface::default(), Event::Paste("x".into()));
-    app.stopped(&agents[1], Err("offline".into()));
+    app.stopped(&agents[1], false, Err("offline".into()));
     assert_ne!(app.target(), Some(agents[1].clone()));
 
     app.open(&agents[1]);
     app.command(&Command::ClosePane);
-    press(&mut app, "y");
-    app.stopped(&agents[1], Ok(()));
+    app.stopped(&agents[1], false, Ok(()));
     assert!(app.views.get(&agents[1]).is_none());
     app.learn(0, AGENT, items(&["a1", "a3"]));
     assert_eq!(show(&app), "a[a1 a3]");
@@ -554,7 +554,7 @@ async fn a_terminal_and_the_agent_it_shows_are_one() {
     assert_eq!(show(&app), "a[a8]");
     app.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 12)]));
     assert_eq!(show(&app), "a[a8]");
-    app.stopped(&key(&app, AGENT, "a2"), Err("no".into()));
+    app.stopped(&key(&app, AGENT, "a2"), true, Err("no".into()));
     assert_eq!(show(&app), "a[a8 a9]");
 
     // Without its agent it is a terminal like any other.
@@ -639,6 +639,52 @@ fn a_directory_shows_what_is_open_there_and_waits_for_its_machine() {
     let elsewhere = format!("{}:/a2", app.stations[0].machine.name);
     app.open_place(0, &elsewhere);
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "a2")));
+}
+
+#[tokio::test]
+async fn closing_and_stashing_keep_the_first_selected_line_or_move_up() {
+    for action in ["dd", "s"] {
+        for (selection, next) in [
+            ("j", "a3"),
+            ("jjj", "a3"),
+            ("jvj", "a4"),
+            ("jjvk", "a4"),
+            ("jjvj", "a2"),
+            ("jjjvk", "a2"),
+            ("v3j", "b1"),
+            ("4j", "a4"),
+            ("jjjvj", "a3"),
+            ("4jvk", "a3"),
+        ] {
+            let mut app = app();
+            app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4", "b1", "c1"]));
+            press(&mut app, selection);
+            press(&mut app, action);
+            assert_eq!(
+                app.target(),
+                Some(key(&app, AGENT, next)),
+                "{selection}{action}"
+            );
+            assert!(app.anchor.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn selecting_every_agent_leaves_a_valid_cursor_or_an_empty_list() {
+    for selection in ["vG", "Gvgg"] {
+        let mut app = app();
+        app.learn(0, AGENT, items(&["a1", "a2", "b1"]));
+        press(&mut app, selection);
+        press(&mut app, "s");
+        assert_eq!(list(&app), "stashed >a1 a2 b1");
+        press(&mut app, "vGs");
+        assert_eq!(list(&app), ">a1 a2 b1");
+        press(&mut app, selection);
+        press(&mut app, "dd");
+        assert!(app.rows.is_empty());
+        assert!(app.anchor.is_none());
+    }
 }
 
 #[test]
@@ -924,7 +970,7 @@ async fn the_list_shows_what_the_user_did_before_a_source_tells() {
 
     // Its user closes it, which its source does not know for a while.
     app.open(&agents[0]);
-    app.end(&agents[..1]);
+    app.end(&agents[..1], true);
     app.show_list(Tab::Agents);
     app.learn(0, AGENT, items(&["a1", "a2", "a9"]));
     assert_eq!(list(&app), ">a9 a2");

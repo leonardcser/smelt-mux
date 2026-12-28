@@ -12,13 +12,15 @@ pub enum Change {
     Marks(Marked),
     /// What was stopped, as it was.
     Stopped(Key, Box<Item>),
+    /// What was asleep when it was closed.
+    Dropped(Key, Box<Item>),
 }
 
 impl Change {
     /// What it would bring back.
-    pub fn stopped(&self) -> Option<&Key> {
+    pub fn closed(&self) -> Option<&Key> {
         match self {
-            Self::Stopped(key, _) => Some(key),
+            Self::Stopped(key, _) | Self::Dropped(key, _) => Some(key),
             Self::Marks(_) => None,
         }
     }
@@ -30,11 +32,6 @@ impl App {
     /// they come back.
     pub fn toggle(&mut self, mark: Mark) {
         let current = self.rows.get(self.cursor).cloned();
-        let end = self.anchor.unwrap_or(self.cursor).max(self.cursor);
-        let (above, below) = self.rows.split_at((end + 1).min(self.rows.len()));
-        let above = above.iter().enumerate().rev();
-        let above = above.filter(|(at, _)| !self.is_selected(*at));
-        let mut others = below.iter().chain(above.map(|(_, row)| row));
         let rows = self.selected_rows();
         let agents = rows.iter().filter_map(Row::agent);
         let agents = agents.filter_map(|key| Some((key, self.item(key)?)));
@@ -43,20 +40,22 @@ impl App {
         let on = !agents.iter().all(has);
         let keys: Vec<_> = agents.into_iter().map(|(key, _)| key.clone()).collect();
         // Those that the marked ones started go along with them.
-        let goes_along = |row: &&Row| row.agent().is_some_and(|key| self.is_below(key, &keys));
-        let next = others.find(|row| row.is_selectable() && !goes_along(row));
-        let next = next.cloned();
+        let next = self.after_removal(|key| keys.contains(key) || self.is_below(key, &keys));
         let first = keys.first().cloned().map(Row::Agent);
         self.mark_all(keys, |saved, key, item| saved.set(key, item, mark, on));
         self.anchor = None;
         let moved = current.is_some_and(|row| self.section_of(&row) != self.section);
-        if let Some(next) = next.filter(|_| on && moved) {
-            self.select(&next);
+        if on && moved {
+            if let Some(row) = next.or(first) {
+                self.select(&row);
+            }
+        } else if !on
+            && mark != Mark::Read
+            && let Some(row) = first
+        {
+            self.select(&row);
         }
         self.refresh();
-        if let Some(first) = first.filter(|_| !on && mark != Mark::Read) {
-            self.select(&first);
-        }
     }
 
     pub fn mark_all(&mut self, keys: Vec<Key>, change: impl Fn(&mut Saved, &Key, &Item)) {
@@ -77,17 +76,11 @@ impl App {
         match self.done.pop() {
             None => self.message = Some("nothing to undo".into()),
             Some(Change::Stopped(key, item)) => {
-                let cwd = item.cwd.clone();
-                if self.is_agent(&key) {
-                    let item = Item {
-                        state: State::Idle,
-                        background: false,
-                        process: None,
-                        ..*item
-                    };
-                    self.expected.insert(key.clone(), item);
-                }
-                self.revive(&key, cwd);
+                self.bring_back(&key, *item);
+                self.refresh();
+            }
+            Some(Change::Dropped(key, item)) => {
+                self.unsaved |= self.saved.remember(&key, &item);
                 self.refresh();
             }
             Some(Change::Marks(before)) => {
@@ -95,6 +88,21 @@ impl App {
                 self.undone.push(after);
             }
         }
+    }
+
+    /// Runs again what ended as `item`.
+    pub fn bring_back(&mut self, key: &Key, item: Item) {
+        let cwd = item.cwd.clone();
+        if self.is_agent(key) {
+            let item = Item {
+                state: State::Idle,
+                background: false,
+                process: None,
+                ..item
+            };
+            self.expected.insert(key.clone(), item);
+        }
+        self.revive(key, cwd);
     }
 
     /// Does again what was undone.

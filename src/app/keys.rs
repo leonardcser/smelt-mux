@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::space::Direction;
-use crate::config::{Action, Config};
+use crate::config::{Action, Bound, Checkout, Config};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stroke {
@@ -77,6 +77,7 @@ pub enum Command {
     Projects,
     Usage,
     Find,
+    History,
     NextCall(bool),
     LastProject,
     CloseProject,
@@ -130,7 +131,6 @@ pub enum Command {
     SelectMany,
     Widen(i32),
     Close,
-    Action(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,18 +138,13 @@ pub enum Job {
     NewAgent,
     Terminal,
     CopyPath,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Checkout {
-    Selected,
-    /// Of the repository that a linked worktree belongs to.
-    Main,
+    /// Runs an action of the config, by its place there.
+    Act(usize),
 }
 
 use Checkout::{Main, Selected};
 use Command::*;
-use Job::{CopyPath, NewAgent, Terminal};
+use Job::{Act, CopyPath, NewAgent, Terminal};
 
 impl Command {
     /// Whether a count before its key does it that often.
@@ -167,15 +162,16 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
     use Direction::*;
     use Place::*;
     vec![
-        (Front, "agents", Agents, "<prefix>j <M-j>", "agents"),
+        (Front, "agents", Agents, "<prefix>j", "agents"),
         (Front, "projects", Projects, "<prefix>s", "projects"),
         (Front, "usage", Usage, "<prefix>U", "usage"),
         (Front, "find", Find, "<prefix>f", "find anything"),
+        (Front, "history", History, "<prefix>h", "agents that ended"),
         (
             Front,
             "next-call",
             NextCall(true),
-            "<prefix>i <M-n>",
+            "<prefix>i",
             "next agent that needs you",
         ),
         (
@@ -431,16 +427,10 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
         (List, "select-many", SelectMany, "v V", "select several"),
         (List, "move-down", Shift(true), "J", "move it down"),
         (List, "move-up", Shift(false), "K", "move it up"),
-        (
-            List,
-            "toggle-read",
-            ToggleRead,
-            "<space><space>",
-            "read or unread",
-        ),
+        (List, "toggle-read", ToggleRead, "<space>", "read or unread"),
         (List, "read-all", ReadAll, "R", "mark all read"),
         (List, "stash", Stash, "s", "stash"),
-        (List, "park", Park, "w <C-enter>", "park until done"),
+        (List, "park", Park, "w", "park until done"),
         (
             List,
             "copy-path",
@@ -493,78 +483,69 @@ pub enum Match {
     None,
 }
 
+impl Binding {
+    /// Whether only one of the two can work.
+    fn clashes(&self, other: &Self) -> bool {
+        let (a, b) = (&self.strokes, &other.strokes);
+        self.place == other.place && (a.starts_with(b) || b.starts_with(a))
+    }
+}
+
 impl Keymap {
     pub fn new(config: &Config) -> Result<Self> {
         let prefix = config.prefix.as_deref().unwrap_or("<C-a>");
         let [prefix] = parse(prefix, None)?[..] else {
             bail!("the prefix is a single key");
         };
-        let mut map = Self {
-            prefix,
-            bindings: Vec::new(),
-            actions: config.actions.values().cloned().collect(),
-        };
+        let mut bindings = Vec::new();
         for (place, _, command, keys, about) in commands() {
             for keys in keys.split(' ') {
-                map.bind(place, parse(keys, Some(prefix))?, command.clone(), about);
+                bindings.push(Binding {
+                    place,
+                    strokes: parse(keys, Some(prefix))?,
+                    command: command.clone(),
+                    about: about.to_owned(),
+                });
             }
         }
         // They count from one, and the last key is for the tenth.
         for (index, number) in (1..=9).chain([0]).enumerate() {
-            let keys = parse(&format!("<prefix>{number}"), Some(prefix))?;
-            map.bind(Place::Front, keys, SelectWindow(index), "window by number");
+            bindings.push(Binding {
+                place: Place::Front,
+                strokes: parse(&format!("<prefix>{number}"), Some(prefix))?,
+                command: SelectWindow(index),
+                about: "window by number".into(),
+            });
         }
-        for (place, keys) in [(Place::Front, &config.keys), (Place::List, &config.list)] {
-            for (keys, wanted) in keys {
-                let strokes = parse(keys, Some(prefix))?;
-                let known = commands().into_iter();
-                let (_, _, command, _, about) = known
-                    .into_iter()
-                    .find(|(at, name, ..)| *at == place && name == wanted)
-                    .with_context(|| format!("no such command: {wanted}"))?;
-                map.bind(place, strokes, command, about);
-            }
-        }
-        for (index, (keys, action)) in config.actions.iter().enumerate() {
-            let strokes = parse(keys, Some(prefix))?;
-            let place = if strokes[0] == prefix {
-                Place::Front
-            } else {
-                Place::List
-            };
-            let about = Some(&action.description).filter(|about| !about.is_empty());
-            map.bind(place, strokes, Action(index), about.unwrap_or(&action.cmd));
-        }
-        Ok(map)
+        // The prefix starts the same keys in the list.
+        bindings.retain(|known| known.place == Place::Front || known.strokes[0] != prefix);
+        let own = configured(config, prefix, &mut bindings)?;
+        bindings.retain(|known| !own.iter().any(|binding| binding.clashes(known)));
+        bindings.extend(own);
+        Ok(Self {
+            prefix,
+            bindings,
+            actions: config.actions.values().cloned().collect(),
+        })
     }
 
-    /// Replaces what the same keys did.
-    fn bind(&mut self, place: Place, strokes: Vec<Stroke>, command: Command, about: &str) {
-        self.bindings
-            .retain(|known| known.place != place || known.strokes != strokes);
-        self.bindings.push(Binding {
-            place,
-            strokes,
-            command,
-            about: about.to_owned(),
-        });
-    }
-
+    /// What the strokes mean. In the list, its own keys come first.
     pub fn find(&self, in_list: bool, strokes: &[Stroke]) -> Match {
-        let mut works = self
-            .bindings
-            .iter()
-            .filter(|binding| in_list || binding.place == Place::Front)
-            .filter(|binding| binding.strokes.starts_with(strokes));
-        match works.next() {
-            None => Match::None,
-            Some(first) => match std::iter::once(first)
-                .chain(works)
-                .find(|binding| binding.strokes.len() == strokes.len())
-            {
-                Some(binding) => Match::Run(binding.command.clone()),
-                None => Match::Longer,
-            },
+        let find = |place| {
+            let bindings = self.bindings.iter();
+            let mut works = bindings
+                .filter(|binding| binding.place == place && binding.strokes.starts_with(strokes));
+            match works.next() {
+                Some(binding) if binding.strokes.len() == strokes.len() => {
+                    Match::Run(binding.command.clone())
+                }
+                Some(_) => Match::Longer,
+                None => Match::None,
+            }
+        };
+        match in_list.then(|| find(Place::List)) {
+            None | Some(Match::None) => find(Place::Front),
+            Some(found) => found,
         }
     }
 
@@ -587,6 +568,57 @@ impl Keymap {
             .find(|binding| binding.place == place && binding.command == *command)
             .map(|binding| label(&binding.strokes))
     }
+}
+
+/// The bindings of the config. Takes those from `defaults` that it turns off.
+fn configured(
+    config: &Config,
+    prefix: Stroke,
+    defaults: &mut Vec<Binding>,
+) -> Result<Vec<Binding>> {
+    let mut own: Vec<Binding> = Vec::new();
+    let mut bind = |binding: Binding| {
+        if let Some(other) = own.iter().find(|other| other.clashes(&binding)) {
+            let [keys, others] = [&binding, other].map(|it| label(&it.strokes));
+            bail!("the config binds {keys} and {others}, and only one of them can work");
+        }
+        own.push(binding);
+        Ok(())
+    };
+    for (place, keys) in [(Place::Front, &config.keys), (Place::List, &config.list)] {
+        for (keys, bound) in keys {
+            let strokes = parse(keys, Some(prefix))?;
+            let Bound::Command(wanted) = bound else {
+                defaults.retain(|known| known.place != place || known.strokes != strokes);
+                continue;
+            };
+            let (_, _, command, _, about) = commands()
+                .into_iter()
+                .find(|(at, name, ..)| *at == place && name == wanted)
+                .with_context(|| format!("no such command: {wanted}"))?;
+            bind(Binding {
+                place,
+                strokes,
+                command,
+                about: about.to_owned(),
+            })?;
+        }
+    }
+    for (index, (keys, action)) in config.actions.iter().enumerate() {
+        let strokes = parse(keys, Some(prefix))?;
+        let about = Some(&action.description).filter(|about| !about.is_empty());
+        bind(Binding {
+            place: if strokes[0] == prefix {
+                Place::Front
+            } else {
+                Place::List
+            },
+            strokes,
+            command: Work(Act(index), action.checkout),
+            about: about.unwrap_or(&action.cmd).clone(),
+        })?;
+    }
+    Ok(own)
 }
 
 /// Reads keys such as `gg`, `<C-d>` and `<prefix>c`.
@@ -669,36 +701,78 @@ mod tests {
         assert!(parse("", None).is_err());
     }
 
+    fn keymap(config: &str) -> Result<Keymap> {
+        Keymap::new(&toml::from_str(config)?)
+    }
+
+    fn find(map: &Keymap, in_list: bool, keys: &str) -> Match {
+        map.find(in_list, &parse(keys, Some(map.prefix)).unwrap())
+    }
+
     #[test]
     fn config_changes_keys_and_adds_actions() {
-        let config: Config = toml::from_str(
+        let map = keymap(
             r#"
             prefix = "<C-b>"
             [keys]
             "<M-x>" = "zoom"
             [list]
             "gg" = "last"
+            "<M-x>" = "down"
             [actions."<space>gs"]
             cmd = "smelt diff"
+            checkout = "main"
             "#,
         )
         .unwrap();
-        let map = Keymap::new(&config).unwrap();
-        let find = |in_list, keys: &str| map.find(in_list, &parse(keys, Some(map.prefix)).unwrap());
-        assert_eq!(find(false, "<C-b>"), Match::Longer);
+        assert_eq!(find(&map, false, "<C-b>"), Match::Longer);
+        let new_window = Match::Run(NewWindow { at_end: false });
+        assert_eq!(find(&map, false, "<C-b>c"), new_window);
+        assert_eq!(find(&map, false, "<C-b>3"), Match::Run(SelectWindow(2)));
+        assert_eq!(find(&map, false, "<M-x>"), Match::Run(Zoom));
+        assert_eq!(find(&map, true, "<M-x>"), Match::Run(Move(1)));
+        assert_eq!(find(&map, false, "j"), Match::None);
+        assert_eq!(find(&map, true, "j"), Match::Run(Move(1)));
+        assert_eq!(find(&map, true, "gg"), Match::Run(Last));
         assert_eq!(
-            find(false, "<C-b>c"),
-            Match::Run(NewWindow { at_end: false })
+            find(&map, true, "<space>gs"),
+            Match::Run(Work(Act(0), Main))
         );
-        assert_eq!(find(false, "<C-b>3"), Match::Run(SelectWindow(2)));
-        assert_eq!(find(false, "<M-x>"), Match::Run(Zoom));
-        assert_eq!(find(false, "j"), Match::None);
-        assert_eq!(find(true, "j"), Match::Run(Move(1)));
-        assert_eq!(find(true, "gg"), Match::Run(Last));
-        assert_eq!(find(true, "<space>g"), Match::Longer);
-        assert_eq!(find(true, "<space>gs"), Match::Run(Action(0)));
+    }
 
-        let wrong: Config = toml::from_str("[keys]\nx = 'nope'").unwrap();
-        assert!(Keymap::new(&wrong).is_err());
+    #[test]
+    fn keys_of_the_config_replace_the_defaults_they_clash_with() {
+        let map = keymap("[list]\nd = 'stash'\ngx = 'help'\ns = false").unwrap();
+        assert_eq!(find(&map, true, "d"), Match::Run(Stash));
+        assert_eq!(find(&map, true, "gg"), Match::Run(First));
+        assert_eq!(find(&map, true, "gx"), Match::Run(Help));
+        assert_eq!(find(&map, true, "s"), Match::None);
+        assert_eq!(find(&map, true, "<space>"), Match::Run(ToggleRead));
+        let map = keymap("[actions.'<space>g']\ncmd = 'x'").unwrap();
+        assert_eq!(find(&map, true, "<space>"), Match::Longer);
+        // The prefix works in the list too, whatever the key did there.
+        let map = keymap("prefix = '<C-d>'").unwrap();
+        assert_eq!(find(&map, true, "<C-d>"), Match::Longer);
+    }
+
+    #[test]
+    fn a_config_with_keys_that_cannot_work_is_refused() {
+        for wrong in [
+            "[keys]\nx = 'nope'",
+            "[keys]\nx = true",
+            "[list]\nx = 'help'\nxy = 'stash'",
+            "[list]\nx = 'help'\n[actions.x]\ncmd = 'x'",
+        ] {
+            assert!(keymap(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_defaults_do_not_clash() {
+        let map = Keymap::new(&Config::default()).unwrap();
+        for (at, binding) in map.bindings.iter().enumerate() {
+            let clash = map.bindings[..at].iter().find(|it| it.clashes(binding));
+            assert!(clash.is_none(), "{}", label(&binding.strokes));
+        }
     }
 }

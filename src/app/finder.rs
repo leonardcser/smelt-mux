@@ -1,17 +1,19 @@
-//! Finds an agent, a project or a directory on any machine.
+//! Finds an agent, a project or a directory on any machine, or an agent of
+//! before.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str, Utf32String};
+use tokio::task::JoinSet;
 
-use super::keys::Checkout;
 use super::rows::Tab;
 use super::space::Key;
 use super::start::Spot;
 use super::state::now_ms;
 use super::{App, Msg, Screen};
+use crate::config::Checkout;
 use crate::places;
 use crate::source::Kind;
 
@@ -39,7 +41,18 @@ enum Group {
     Directory,
 }
 
+/// What there is to find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Agents, projects and directories. Agents of before once something is
+    /// typed.
+    Places,
+    /// Only agents of before.
+    Past,
+}
+
 pub struct Finder {
+    pub scope: Scope,
     pub query: String,
     /// Keys go to the query. Otherwise they are those of the list, and act on
     /// what is selected.
@@ -50,13 +63,26 @@ pub struct Finder {
     /// The candidates that match, the best first.
     pub found: Vec<usize>,
     pub cursor: usize,
+    /// The query that the machines search for, and those searches.
+    pub searched: String,
+    pub searches: JoinSet<()>,
+    /// Where they found it in what was said.
+    said: HashSet<Key>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Agent(Key),
-    Space { machine: String, project: String },
-    Directory { machine: String, path: String },
+    /// An agent that ended.
+    Past(Key),
+    Space {
+        machine: String,
+        project: String,
+    },
+    Directory {
+        machine: String,
+        path: String,
+    },
 }
 
 pub struct Candidate {
@@ -68,17 +94,23 @@ pub struct Candidate {
     /// How close it is to what the user works on: a match with more of it wins
     /// over one that is only slightly better.
     pub near: u32,
+    /// Whether it shows only once something is typed.
+    pub once_typed: bool,
 }
 
 impl Finder {
-    pub fn new(candidates: Vec<Candidate>, over_front: bool) -> Self {
+    pub fn new(scope: Scope, candidates: Vec<Candidate>, over_front: bool) -> Self {
         let mut finder = Self {
+            scope,
             query: String::new(),
             typing: true,
             over_front,
             candidates: Vec::new(),
             found: Vec::new(),
             cursor: 0,
+            searched: String::new(),
+            searches: JoinSet::new(),
+            said: HashSet::new(),
         };
         finder.offer(candidates);
         finder
@@ -86,8 +118,19 @@ impl Finder {
 
     /// Offers these from now on, and keeps what is selected, or else its place.
     pub fn offer(&mut self, candidates: Vec<Candidate>) {
+        self.keep_selected(|finder| finder.candidates = candidates);
+    }
+
+    /// Finds these too, in which the query was said.
+    pub fn add_said(&mut self, keys: Vec<Key>) {
+        self.keep_selected(|finder| finder.said.extend(keys));
+    }
+
+    fn keep_selected(&mut self, change: impl FnOnce(&mut Self)) {
         let selected = self.selected().map(|candidate| candidate.place.clone());
-        self.candidates = candidates;
+        // The first one stands for the one that ended last, whichever that is.
+        let selected = selected.filter(|_| self.scope == Scope::Places || self.cursor > 0);
+        change(self);
         self.rank();
         let same = |&at: &usize| Some(&self.candidates[at].place) == selected.as_ref();
         let end = self.found.len().saturating_sub(1);
@@ -109,6 +152,7 @@ impl Finder {
 
     pub fn change(&mut self, change: impl FnOnce(&mut String)) {
         change(&mut self.query);
+        self.said.clear();
         self.rank();
         self.cursor = 0;
     }
@@ -121,7 +165,9 @@ impl Finder {
 
     fn rank(&mut self) {
         if self.query.trim().is_empty() {
-            self.found = (0..self.candidates.len()).collect();
+            let shown = self.candidates.iter().enumerate();
+            let shown = shown.filter(|(_, candidate)| !candidate.once_typed);
+            self.found = shown.map(|(at, _)| at).collect();
             return;
         }
         let pattern = pattern(&self.query);
@@ -131,13 +177,23 @@ impl Finder {
         let ranked = self.candidates.iter().enumerate();
         let ranked = ranked.filter_map(|(at, candidate)| {
             let text = &*candidate.text;
-            let mut total = score(text)? + candidate.near;
+            let Some(matches) = score(text) else {
+                let was_said =
+                    matches!(&candidate.place, Place::Past(key) if self.said.contains(key));
+                return was_said.then_some((std::cmp::Reverse(0), 0, at));
+            };
+            let mut total = matches + candidate.near;
             if let Some(title) = candidate.title
                 && score(&text[..title]).is_none()
             {
                 total += TITLE;
             }
-            Some((std::cmp::Reverse(total), text.len(), at))
+            // A longer title is no worse.
+            let length = match candidate.place {
+                Place::Past(_) => 0,
+                _ => text.len(),
+            };
+            Some((std::cmp::Reverse(total), length, at))
         });
         let mut ranked: Vec<_> = ranked.collect();
         ranked.sort_unstable();
@@ -162,16 +218,20 @@ pub fn matched(query: &str, text: &str) -> Vec<u32> {
 
 /// What there is to find, and what to do with it.
 impl App {
-    pub fn start_finder(&mut self) {
-        let over_front = self.screen == Screen::Front;
+    pub fn start_finder(&mut self, scope: Scope) {
+        let before = self.finder.take();
+        let over_front = before.map_or(self.screen == Screen::Front, |it| it.over_front);
         if over_front || self.tab == Tab::Usage {
             self.show_list(Tab::Agents);
         }
         self.typing = false;
         self.anchor = None;
-        self.finder = Some(Finder::new(self.candidates(), over_front));
+        self.finder = Some(Finder::new(scope, self.candidates(scope), over_front));
         for at in 0..self.stations.len() {
-            self.look_around(at);
+            self.look_back(at);
+            if scope == Scope::Places {
+                self.look_around(at);
+            }
         }
     }
 
@@ -194,18 +254,32 @@ impl App {
 
     pub fn offer_places(&mut self) {
         if let Some(mut finder) = self.finder.take() {
-            finder.offer(self.candidates());
+            finder.offer(self.candidates(finder.scope));
             self.finder = Some(finder);
         }
     }
 
     /// All there is to find, in the order in which it shows until something is
     /// typed.
-    fn candidates(&self) -> Vec<Candidate> {
-        let prefix = |machine: &str| match self.station(machine).and_then(|at| at.color) {
+    fn candidates(&self, scope: Scope) -> Vec<Candidate> {
+        let mut candidates = match scope {
+            Scope::Places => self.place_candidates(),
+            Scope::Past => Vec::new(),
+        };
+        candidates.extend(self.past_candidates(scope));
+        candidates
+    }
+
+    /// What names a machine before what is on it.
+    pub fn prefix(&self, machine: &str) -> String {
+        match self.station(machine).and_then(|at| at.color) {
             Some(_) => format!("{machine}:"),
             None => String::new(),
-        };
+        }
+    }
+
+    fn place_candidates(&self) -> Vec<Candidate> {
+        let prefix = |machine: &str| self.prefix(machine);
         let ranks = self.saved.visits.ranks(now_ms());
         let rank = |machine: &str, path: &str| ranks.get(&(machine, path)).copied();
         let near = |rank: Option<u32>| rank.map_or(0, |rank| VISITED / (rank + 8));
@@ -227,6 +301,7 @@ impl App {
                 text,
                 title: None,
                 near: USED + near(rank),
+                once_typed: false,
             };
             // The user is already there.
             let group = if at == front {
@@ -245,6 +320,7 @@ impl App {
                 text: format!("{project}  {}", item.label()),
                 title: Some(project.len()),
                 near: if calls { CALLS } else { RUNS },
+                once_typed: false,
             };
             let group = if calls { Group::Calls } else { Group::Runs };
             found.push((group, None, candidate));
@@ -258,6 +334,7 @@ impl App {
                     text: prefix(&root.0) + &root.1,
                     title: None,
                     near: USED + near(rank),
+                    once_typed: false,
                     place: Place::Directory {
                         machine: root.0.clone(),
                         path: root.1.clone(),
@@ -280,6 +357,7 @@ impl App {
                     text: format!("{prefix}{path}"),
                     title: None,
                     near: near(rank),
+                    once_typed: false,
                     place: Place::Directory {
                         machine: place.0,
                         path: place.1,
@@ -319,6 +397,7 @@ impl App {
                     self.open_directory(at, path);
                 }
             }
+            Some(Place::Past(key)) => self.reopen(&key),
             Some(_) => self.open_row(),
             None => {}
         }
@@ -328,7 +407,10 @@ impl App {
     pub fn found_place(&self) -> Option<Place> {
         let finder = self.finder.as_ref()?;
         let place = finder.selected().map(|found| found.place.clone());
-        place.or_else(|| self.typed_place(&finder.query))
+        place.or_else(|| match finder.scope {
+            Scope::Places => self.typed_place(&finder.query),
+            Scope::Past => None,
+        })
     }
 
     /// The machine and directory of what the finder selects.
@@ -336,6 +418,10 @@ impl App {
         let (machine, path) = match self.found_place()? {
             Place::Agent(key) => {
                 let cwd = self.cwd(&key)?.to_owned();
+                (key.machine, cwd)
+            }
+            Place::Past(key) => {
+                let cwd = self.past_cwd(&key)?.to_owned();
                 (key.machine, cwd)
             }
             Place::Space { machine, project } => {
@@ -392,12 +478,14 @@ mod tests {
             text: text.into(),
             title: None,
             near,
+            once_typed: false,
         }
     }
 
     #[test]
     fn the_nearest_match_is_first_and_the_selection_stays() {
         let mut finder = Finder::new(
+            Scope::Places,
             vec![
                 candidate("~/old/app", 0),
                 candidate("~/dev/app", 36),

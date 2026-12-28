@@ -1,10 +1,10 @@
 //! What shows an agent. It is a pane of its own, or the terminal that someone
 //! typed `smelt` in. Such a terminal and its agent are one thing.
 
-use super::keys::Checkout;
 use super::rows::Row;
 use super::space::Key;
 use super::{App, Item, Space, Station};
+use crate::config::Checkout;
 use crate::source::Kind;
 
 impl App {
@@ -151,7 +151,7 @@ impl App {
         // Nobody misses a session in which nothing was said. The dialog that led
         // away from it may still be open there.
         if self.items.get(old).is_some_and(|item| item.unused) {
-            self.stop(old);
+            self.stop(old, true);
         }
         self.refresh();
     }

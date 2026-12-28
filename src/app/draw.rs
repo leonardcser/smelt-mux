@@ -16,12 +16,13 @@ use smelt_term::{
     TerminalSession, display_width,
 };
 
-use super::finder::{Candidate, Place, matched};
-use super::keys::{Checkout, Command, Job, Place as Works, label};
+use super::finder::{Candidate, Place, Scope, matched};
+use super::keys::{Command, Job, Place as Works, label};
 use super::rows::{Row, Section, Tab};
 use super::space::{Key, Space, Window};
 use super::state::{Status, now_ms};
 use super::{App, Ask, Hit, Link, Screen, Station};
+use crate::config::Checkout;
 use crate::places;
 use crate::source::{Item, Model, State};
 
@@ -71,6 +72,8 @@ const MODEL: u16 = 4;
 const WINDOW: u16 = 20;
 /// Marks a window without an agent.
 const TERMINAL: char = '>';
+/// Marks an agent that ended.
+const ENDED: char = '○';
 /// Marks a conversation that resumes when opened.
 const ASLEEP: char = 'z';
 
@@ -502,7 +505,8 @@ impl Painter<'_> {
         }
         slice.rule_h(rows, fg(RULE));
         let mut stations = self.app.stations.iter();
-        let is_cut = stations.any(|station| station.places.len() >= places::MOST);
+        let is_cut = finder.scope == Scope::Places
+            && stations.any(|station| station.places.len() >= places::MOST);
         let more = if is_cut { "+" } else { "" };
         let count = format!("{} of {}{more} ", finder.found.len(), finder.count());
         let at = width.saturating_sub(display_width(&count));
@@ -567,7 +571,10 @@ impl Painter<'_> {
         let in_front = app.screen == Screen::Front && !app.help;
         let mode = match (&app.finder, app.typing, app.anchor) {
             _ if app.help => Some(("KEYS", Color::White)),
-            (Some(finder), ..) if finder.typing => Some(("FIND", Color::White)),
+            (Some(finder), ..) if finder.typing => match finder.scope {
+                Scope::Places => Some(("FIND", Color::White)),
+                Scope::Past => Some(("HISTORY", Color::White)),
+            },
             (Some(_), ..) => Some(("NORMAL", Color::White)),
             (_, true, _) => Some(("INSERT", Color::Green)),
             (.., Some(_)) => Some(("SELECT", Color::Yellow)),
@@ -745,8 +752,8 @@ impl Painter<'_> {
                 }
                 let keys = label(&binding.strokes);
                 // The same command on several keys is one line.
-                match known.last_mut() {
-                    Some((line, about)) if *about == binding.about => {
+                match known.iter_mut().find(|(_, about)| *about == binding.about) {
+                    Some((line, _)) => {
                         if !matches!(binding.command, Command::SelectWindow(_)) {
                             line.push_str(&format!(", {keys}"));
                         }
@@ -996,22 +1003,31 @@ impl App {
         let (icon, color) = match &found.place {
             Place::Agent(key) => self.glyph(key).unwrap_or((TERMINAL, QUIET)),
             Place::Space { .. } => (TERMINAL, QUIET),
+            Place::Past(_) => (ENDED, DIM),
             Place::Directory { .. } => (' ', QUIET),
         };
         slice.set(1, row, icon, base.fg(color));
-        let text = &found.text;
-        let matched = matched(query, text);
-        let name = match text.find("  ") {
+        let matched = matched(query, &found.text);
+        let name = match found.text.find("  ") {
             Some(title) => title,
-            None => text.rfind(['/', ':']).map_or(0, |at| at + 1),
+            None => found.text.rfind(['/', ':']).map_or(0, |at| at + 1),
         };
         let quiet = base.fg(if selected {
             Color::AnsiValue(250)
         } else {
             QUIET
         });
-        let room = slice.width().saturating_sub(4);
-        let mut skipped = display_width(text).saturating_sub(room);
+        let mut room = slice.width().saturating_sub(4);
+        let mut text = found.text.clone();
+        if let Place::Past(key) = &found.place {
+            let ago = self.ended_at_ms(key).map(age).unwrap_or_default();
+            let width = display_width(&ago);
+            slice.put_str(room + 3 - width.min(room), row, &ago, base.fg(DIM));
+            // Its title says the most at the start.
+            room = room.saturating_sub(width + 1);
+            text = shorten(&text, room);
+        }
+        let mut skipped = display_width(&text).saturating_sub(room);
         let mut col = 3;
         if skipped > 0 {
             skipped += 1;

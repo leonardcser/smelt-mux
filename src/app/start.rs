@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::keys::Checkout;
 use super::space::{Direction, Key, Pane, Space};
 use super::state::now_ms;
 use super::{App, Msg};
+use crate::config::Checkout;
 use crate::places;
 use crate::source::{Item, Kind, New, Size};
 
@@ -266,7 +266,7 @@ impl App {
                 } else {
                     // Its pane was closed, which ends it.
                     self.rename(key, &new);
-                    self.stop(&new);
+                    self.stop(&new, true);
                 }
             }
         }

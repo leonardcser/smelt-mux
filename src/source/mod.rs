@@ -23,6 +23,16 @@ pub use self::terminals::Terminals;
 pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type Events = Box<dyn Fn(Event) + Send + Sync>;
 
+/// Something that ran before.
+#[derive(Clone, Debug)]
+pub struct Past {
+    pub item: Item,
+    /// What it was about, in the words of its user or a model.
+    pub title: String,
+    /// When it ended, or was last used if that is not known.
+    pub ended_at_ms: u64,
+}
+
 /// Something that just started.
 pub struct New {
     pub id: String,
@@ -80,8 +90,19 @@ pub trait Source: Send + Sync {
     /// Brings back one that no longer runs, and returns the ID it has now.
     fn revive(&self, id: &str, cwd: &str) -> Later<'_, Result<String, String>>;
 
-    /// Ends one, whatever it does.
-    fn stop(&self, id: &str) -> Later<'_, Result<(), String>>;
+    /// Ends one. Unless it has to end `now`, whatever it does, it may refuse and
+    /// say what would be lost.
+    fn stop(&self, id: &str, now: bool) -> Later<'_, Result<(), String>>;
+
+    /// Those that it can bring back, and maybe some that run.
+    fn past(&self) -> Later<'_, Result<Vec<Past>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// The IDs of those in which `text` was said.
+    fn search(&self, _text: &str) -> Later<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// The sources of a machine.
