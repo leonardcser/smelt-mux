@@ -522,7 +522,7 @@ fn level(used: u8) -> Style {
 }
 
 #[tokio::test]
-async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
+async fn the_list_shows_disk_usage_and_the_focused_pane_warns_when_critical() {
     use crate::load::Load;
     use crate::source::{Item, News};
 
@@ -539,6 +539,7 @@ async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
     app.stations[0].load = Some(Load {
         cpu: 99,
         memory: 98,
+        gpu: Some(97),
         disk: 94,
         ..Load::default()
     });
@@ -561,7 +562,8 @@ async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
     app.show_list(Tab::Agents);
     assert!(!render(&app, LIST, 20).contains("cpu 99%"));
     let status = render(&app, STATUS, 1);
-    assert!(status.ends_with("cpu 99% mem 98% disk 94%"), "{status}");
+    assert!(status.ends_with("disk 94%"), "{status}");
+    assert_eq!(status.matches('%').count(), 1, "{status}");
     app.show_list(Tab::Usage);
     assert!(!render(&app, STATUS, 1).contains('%'));
     app.open(&Key {

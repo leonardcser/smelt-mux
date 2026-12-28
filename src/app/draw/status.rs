@@ -6,7 +6,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::text::{put_input, put_right, shorten};
-use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, fg, level, load};
+use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, fg, level};
 use crate::app::finder::Scope;
 use crate::app::keys::{Command, Job, Place as Works, label};
 use crate::app::overlay::{Ask, Overlay};
@@ -114,13 +114,21 @@ impl Painter<'_> {
         let hints = self.hints();
         if app.screen == Screen::List && app.tab != Tab::Usage {
             let selected = app.target().map(|key| key.machine);
-            let mut stations: Vec<_> = app.stations.iter().filter(|s| s.load.is_some()).collect();
-            stations.sort_by_key(|s| Some(&s.machine.name) != selected.as_ref());
+            let mut stations: Vec<_> = app
+                .stations
+                .iter()
+                .filter_map(|s| Some((s, s.load?.disk)))
+                .collect();
+            stations.sort_by_key(|(s, _)| Some(&s.machine.name) != selected.as_ref());
             let mut stats = Vec::new();
             let mut room = slice.width().saturating_sub(col + 2);
-            for station in stations {
-                let name = display_width(&station.machine.name).min(20);
-                let parts = load(station, name);
+            for (station, disk) in stations {
+                let name = shorten(&station.machine.name, 20);
+                let parts = [
+                    (format!(" {name} "), fg(station.color.unwrap_or(QUIET))),
+                    ("disk ".into(), fg(DIM)),
+                    (format!("{disk}%"), level(disk)),
+                ];
                 let width = parts.iter().map(|(s, _)| display_width(s)).sum::<u16>();
                 if width <= room {
                     stats.extend(parts);
