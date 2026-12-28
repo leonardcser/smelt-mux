@@ -6,7 +6,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::text::{put_input, put_right, shorten};
-use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, UNREAD, fg, level, load};
+use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, fg, level, load};
 use crate::app::finder::Scope;
 use crate::app::keys::{Command, Job, Place as Works, label};
 use crate::app::overlay::{Ask, Overlay};
@@ -219,7 +219,7 @@ impl Painter<'_> {
         col
     }
 
-    /// Hints, and how many agents want something.
+    /// Keys for the current view.
     pub fn hints(&self) -> Vec<(String, Style)> {
         let app = self.app;
         let mut parts = Vec::new();
@@ -256,16 +256,7 @@ impl Painter<'_> {
             }
             hint(&key(Command::Help), "keys");
         } else {
-            let calls = app
-                .agents()
-                .filter(|(key, item)| app.status(key, item).calls())
-                .count();
-            if calls > 0 {
-                parts.push((format!("● {calls} "), fg(UNREAD)));
-                parts.push(("  ".into(), fg(DIM)));
-            } else {
-                hint(&front(Command::Agents), "agents");
-            }
+            hint(&front(Command::Agents), "agents");
         }
         if let Some((last, _)) = parts.last_mut() {
             last.truncate(last.trim_end().len());
