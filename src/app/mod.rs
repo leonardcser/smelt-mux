@@ -263,6 +263,8 @@ pub struct App {
     pub finder: Option<Finder>,
     pub overlay: Option<Overlay>,
     pub reading: Option<Reading>,
+    /// The screen beneath the temporary prefix hints.
+    under_keys: Option<smelt_term::Grid>,
     /// The keys of a binding so far.
     pub strokes: Vec<Stroke>,
     /// When the last one came.
@@ -368,6 +370,7 @@ impl App {
             finder: None,
             overlay: None,
             reading: None,
+            under_keys: None,
             strokes: Vec::new(),
             struck: Instant::now(),
             count: None,

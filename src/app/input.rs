@@ -78,10 +78,13 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 self.message = None;
-                self.key(key);
+                self.key(surface, key);
             }
-            Event::Mouse(event) => self.mouse(surface, event),
-            Event::Paste(text) => self.paste(&text),
+            Event::Mouse(event) => match &mut self.reading {
+                Some(reading) => reading.mouse(event),
+                None => self.mouse(surface, event),
+            },
+            Event::Paste(text) if self.reading.is_none() => self.paste(&text),
             Event::FocusGained => {
                 self.focused = true;
                 // Another app may have changed what both remember.
@@ -104,21 +107,41 @@ impl App {
             if finder.typing {
                 finder.change(|query| query.push_str(text.trim()));
             }
-        } else if self.reading.is_none()
-            && let Some(key) = self.typing_into()
-        {
+        } else if let Some(key) = self.typing_into() {
             self.type_into(&key, Event::Paste(text.to_owned()));
         }
     }
 
-    fn key(&mut self, key: KeyEvent) {
-        if self.overlay.is_some() {
-            self.overlay_key(key);
-        } else if self.strokes.is_empty() && self.search(key) {
-        } else if self.reading.is_some() {
+    fn key(&mut self, surface: &mut Surface, key: KeyEvent) {
+        if self.reading.is_some() {
             self.read(key);
-        } else {
-            self.stroke(key);
+            return;
+        }
+        let prefix = Stroke::from(key) == self.keys.prefix;
+        if self.overlay.is_some() {
+            // Only the copy binding reaches through a dialog or popup.
+            self.strokes.push(key.into());
+            if self.strokes[0] == self.keys.prefix
+                && self
+                    .keys
+                    .after(false, &self.strokes)
+                    .any(|b| b.command == Command::Scroll)
+            {
+                if self.keys.find(false, &self.strokes) == Match::Run(Command::Scroll) {
+                    self.strokes.clear();
+                    self.start_reading(surface);
+                } else {
+                    self.struck = Instant::now();
+                }
+                return;
+            }
+            let pending = std::mem::take(&mut self.strokes);
+            for stroke in &pending[..pending.len() - 1] {
+                self.overlay_key(stroke.event());
+            }
+            self.overlay_key(key);
+        } else if prefix || !self.strokes.is_empty() || !self.search(key) {
+            self.stroke(surface, key);
         }
     }
 
@@ -135,7 +158,7 @@ impl App {
     }
 
     /// A key that may be part of a binding.
-    fn stroke(&mut self, key: KeyEvent) {
+    fn stroke(&mut self, surface: &mut Surface, key: KeyEvent) {
         let is_ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
         if self.typing && self.strokes.is_empty() && is_ctrl('g') {
             self.typing = false;
@@ -172,6 +195,7 @@ impl App {
                 self.strokes.clear();
                 let count = self.count.take();
                 match (&command, count) {
+                    (Command::Scroll, _) => self.start_reading(surface),
                     (Command::Move(step), Some(count)) => self.step(step * count as i32, true),
                     (command, count) if command.repeats() => {
                         (0..count.unwrap_or(1)).for_each(|_| self.command(command));
@@ -346,7 +370,6 @@ impl App {
                 self.close(&what, vec![target]);
             }
             Command::BreakPane => space.break_out(),
-            Command::Scroll => self.start_reading(),
             Command::Focus(direction) => self.focus_beside(*direction),
             Command::Resize(direction) => self.resize(*direction),
             Command::SendPrefix => {

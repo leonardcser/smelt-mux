@@ -54,13 +54,21 @@ impl Home {
 
     /// Runs the app, or a command of it.
     fn app(&self, args: &[&str]) -> App {
+        self.watch(args, |_| {})
+    }
+
+    fn watch(
+        &self,
+        args: &[&str],
+        report: impl Fn(smelt_pty::Event) + Send + Sync + 'static,
+    ) -> App {
         let command = smelt_pty::Command {
             program: env!("CARGO_BIN_EXE_smelt-mux").into(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             cwd: Some(self.path().join("project")),
             env: self.env(),
         };
-        let terminal = Terminal::spawn(command, |_| {});
+        let terminal = Terminal::spawn(command, report);
         terminal.resize(100, 30);
         terminal.focus(true);
         App(terminal)
@@ -204,6 +212,43 @@ async fn a_paste_reaches_the_program_in_front_but_not_through_the_help() {
     app.0.paste("echo seen");
     app.shows("$ echo seen").await;
     assert!(!app.screen().contains("hidden"));
+    app.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_mode_reads_the_screen_beneath_the_prefix_keys() {
+    let home = Home::new();
+    let (send, mut copies) = tokio::sync::mpsc::unbounded_channel();
+    let app = home.watch(&["open", "."], move |event| {
+        if let smelt_pty::Event::Copy(text) = event {
+            let _ = send.send(text);
+        }
+    });
+    app.shows("$").await;
+    app.press("echo preview-$((40 + 2))\n");
+    app.shows("preview-42").await;
+    app.command('s');
+    app.shows("projects").await;
+    app.shows("preview-42").await;
+    app.prefix();
+    app.shows("split to the right").await;
+    app.press("[");
+    app.prefix();
+    app.press("y");
+    let text = timeout(WAIT, copies.recv()).await.unwrap().unwrap();
+    assert!(
+        text.contains("projects") && text.contains("preview-42") && text.contains('│'),
+        "{text}"
+    );
+    assert!(!text.contains("split to the right"));
+    app.command('?');
+    app.shows("KEYS").await;
+    app.command('[');
+    app.press("GVy");
+    let text = timeout(WAIT, copies.recv()).await.unwrap().unwrap();
+    assert!(text.contains("KEYS"), "{text}");
+    app.shows("KEYS").await;
+    app.press("q");
     app.quit().await;
 }
 

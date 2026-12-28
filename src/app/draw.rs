@@ -109,6 +109,22 @@ pub fn draw<W: Write>(
     let (width, height) = session.size()?;
     if surface.terminal_size() != (width, height) {
         surface.set_terminal_size(width, height);
+        app.reading = None;
+        app.under_keys = None;
+    }
+    let mut output = Output {
+        terminal: session.writer(),
+        is_used: false,
+    };
+    if let Some(reading) = &app.reading {
+        surface
+            .compositor_mut()
+            .render_with(&mut output, |grid| reading.paint(grid))?;
+        return Ok(if output.is_used {
+            Frame::New
+        } else {
+            Frame::Same
+        });
     }
     surface.set_layout(layout(app));
     let shown = surface.resolve_layout();
@@ -156,10 +172,7 @@ pub fn draw<W: Write>(
     };
     let (theme, active) = (Arc::clone(surface.theme()), surface.active_split());
     let grid = surface.compositor_mut();
-    let mut output = Output {
-        terminal: session.writer(),
-        is_used: false,
-    };
+    let mut under_keys = None;
     grid.render_with(&mut output, |grid| {
         shown.paint(grid, &theme, style, active, &mut |id, rect, grid| {
             if id == PREVIEW
@@ -175,7 +188,8 @@ pub fn draw<W: Write>(
         if let Some(window) = painter.app.space().and_then(Space::window) {
             painter.mark_focus(grid, &shown, window);
         }
-        if painter.app.next_keys_in() == Some(Duration::ZERO) {
+        if painter.app.overlay.is_none() && painter.app.next_keys_in() == Some(Duration::ZERO) {
+            under_keys = Some(grid.clone());
             painter.prefix_keys(&mut grid.slice_mut(Rect::new(0, 0, width, height)));
         }
     })?;
@@ -183,6 +197,7 @@ pub fn draw<W: Write>(
         true => Frame::New,
         false => Frame::Same,
     };
+    app.under_keys = under_keys;
     app.layout = shown;
     app.hits = hits;
     Ok(frame)
@@ -408,14 +423,8 @@ impl Painter<'_> {
         let screen = self.app.views.get(key).and_then(|view| view.screen());
         let picture = self.app.views.picture(key);
         if let Some(terminal) = screen {
-            let reading = self.app.reading.filter(|_| focused);
-            let cursor = Style::new().reverse();
-            let shown =
-                (focused && reading.is_none() && terminal.scrolled() == 0).then_some(cursor);
+            let shown = (focused && terminal.scrolled() == 0).then_some(Style::new().reverse());
             terminal.paint(slice, Style::new(), shown);
-            if let Some(reading) = reading {
-                slice.restyle(reading.column, reading.row, cursor);
-            }
             let scrolled = terminal.scrolled();
             if scrolled > 0 {
                 let text = format!(" {scrolled} below ");

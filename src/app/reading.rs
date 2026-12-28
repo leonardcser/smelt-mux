@@ -1,114 +1,124 @@
-//! Reads what a terminal shows: scrolls back in it and copies, with the keys of
-//! vi, and opens links.
+//! Copy from the composed screen, without moving or selecting in a live program.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use smelt_pty::{Snapshot, Unit};
+use std::ops::Range;
 
-use super::App;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use smelt_pty::Line;
+use smelt_style::style::{Color, Style};
+use smelt_term::{Grid, Surface, display_width};
 
-/// Looking back in a terminal, to copy from it.
-#[derive(Clone, Copy, Debug)]
+use super::{App, Screen};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Text,
+    Rows,
+    Block,
+}
+
+/// Rows in the focused pane's history come before the frozen screen.
 pub struct Reading {
-    pub column: u16,
-    pub row: u16,
-    pub selecting: bool,
+    screen: Grid,
+    history: Vec<Line>,
+    top: usize,
+    row: usize,
+    column: u16,
+    anchor: Option<(usize, u16, Shape)>,
 }
 
 impl App {
-    pub fn start_reading(&mut self) {
-        let Some((_, rect)) = self.focused_leaf() else {
+    pub fn start_reading(&mut self, surface: &mut Surface) {
+        let screen = self
+            .under_keys
+            .take()
+            .unwrap_or_else(|| surface.compositor().previous().clone());
+        if screen.width() == 0 || screen.height() == 0 {
             return;
-        };
-        let Some(view) = self.target().and_then(|key| self.views.get(&key)) else {
-            return;
-        };
-        let snapshot = view.terminal().snapshot();
-        let (row, column) = snapshot.cursor;
-        let row = row.saturating_sub(snapshot.screen) as u16;
+        }
+        let _ = surface.cancel_split_drag();
+        self.pointer = Default::default();
+        let (mut column, mut row) = screen.terminal_cursor_position().unwrap_or_default();
+        let mut history = Vec::new();
+        if self.screen == Screen::Front
+            && self.overlay.is_none()
+            && let Some((_, rect)) = self.focused_leaf()
+            && let Some(view) = self.target().and_then(|key| self.views.get(&key))
+        {
+            let terminal = view.terminal();
+            let snapshot = terminal.snapshot();
+            let first = snapshot.screen.saturating_sub(terminal.scrolled());
+            history = snapshot.lines;
+            history.truncate(first);
+            column = rect.x + snapshot.cursor.1.min(rect.width.saturating_sub(1));
+            row = rect.y
+                + (snapshot.cursor.0.saturating_sub(first) as u16)
+                    .min(rect.height.saturating_sub(1));
+        }
+        let top = history.len();
         self.reading = Some(Reading {
-            column: column.min(rect.width.saturating_sub(1)),
-            row: row.min(rect.height.saturating_sub(1)),
-            selecting: false,
+            column: column.min(screen.width() - 1),
+            row: top + usize::from(row.min(screen.height() - 1)),
+            screen,
+            history,
+            top,
+            anchor: None,
         });
     }
 
     pub fn read(&mut self, key: KeyEvent) {
-        let view = self.target().and_then(|key| self.views.get(&key));
-        let (Some(mut at), Some(view), Some((_, rect))) = (self.reading, view, self.focused_leaf())
-        else {
-            self.reading = None;
-            return;
-        };
-        let terminal = view.terminal();
-        let height = rect.height.max(1);
+        let Some(at) = &mut self.reading else { return };
+        let height = at.screen.height() as isize;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let line = |row: u16| row_text(&terminal.snapshot(), terminal.scrolled(), row);
-        // Moves by rows, and scrolls at the edges.
-        let step = |at: &mut Reading, rows: i32| {
-            let to = i32::from(at.row) + rows;
-            let row = to.clamp(0, i32::from(height) - 1);
-            terminal.scroll(row - to);
-            at.row = row as u16;
-        };
         match key.code {
-            KeyCode::Char('c') if ctrl => return self.stop_reading(None),
-            KeyCode::Esc if at.selecting => {
-                at.selecting = false;
-                terminal.unselect();
-            }
-            KeyCode::Char('q') | KeyCode::Esc => return self.stop_reading(None),
+            KeyCode::Esc if at.anchor.is_some() => at.anchor = None,
+            KeyCode::Char('c') if ctrl => self.reading = None,
+            KeyCode::Char('q') | KeyCode::Esc => self.reading = None,
             KeyCode::Char('y') | KeyCode::Enter => {
-                return self.stop_reading(terminal.selected());
+                self.copied
+                    .extend(at.selected().filter(|text| !text.is_empty()));
+                self.reading = None;
             }
-            KeyCode::Char('u') if ctrl => step(&mut at, -i32::from(height / 2)),
-            KeyCode::Char('d') if ctrl => step(&mut at, i32::from(height / 2)),
-            KeyCode::Char('b') if ctrl => step(&mut at, -i32::from(height)),
-            KeyCode::Char('f') if ctrl => step(&mut at, i32::from(height)),
-            KeyCode::PageUp => step(&mut at, -i32::from(height)),
-            KeyCode::PageDown => step(&mut at, i32::from(height)),
-            KeyCode::Char('k') | KeyCode::Up => step(&mut at, -1),
-            KeyCode::Char('j') | KeyCode::Down => step(&mut at, 1),
-            KeyCode::Char('g') => {
-                terminal.scroll(i32::MAX);
-                at.row = 0;
+            KeyCode::Char('a') if ctrl => {
+                at.anchor = Some((at.top, 0, Shape::Rows));
+                at.row = at.top + usize::from(at.screen.height() - 1);
             }
-            KeyCode::Char('G') => {
-                terminal.scroll_to_end();
-                at.row = height - 1;
-            }
+            KeyCode::Char('u') if ctrl => at.step(-height / 2),
+            KeyCode::Char('d') if ctrl => at.step(height / 2),
+            KeyCode::Char('b') if ctrl => at.step(-height),
+            KeyCode::Char('f') if ctrl => at.step(height),
+            KeyCode::PageUp => at.step(-height),
+            KeyCode::PageDown => at.step(height),
+            KeyCode::Char('k') | KeyCode::Up => at.step(-1),
+            KeyCode::Char('j') | KeyCode::Down => at.step(1),
+            KeyCode::Char('g') => at.step(isize::MIN),
+            KeyCode::Char('G') => at.step(isize::MAX),
             KeyCode::Char('h') | KeyCode::Left => at.column = at.column.saturating_sub(1),
-            KeyCode::Char('l') | KeyCode::Right => at.column += 1,
-            KeyCode::Char('0') => at.column = 0,
-            KeyCode::Char('$') => {
-                let width = smelt_term::display_width(&line(at.row));
-                at.column = width.saturating_sub(1);
+            KeyCode::Char('l') | KeyCode::Right => {
+                at.column = (at.column + 1).min(at.screen.width() - 1)
             }
-            KeyCode::Char('w') => at.column = word(&line(at.row), at.column, true),
-            KeyCode::Char('b') => at.column = word(&line(at.row), at.column, false),
-            KeyCode::Char(c @ ('v' | 'V' | ' ')) => {
-                at.selecting = c == 'V' || !at.selecting;
-                terminal.unselect();
-                if at.selecting {
-                    let unit = if c == 'V' { Unit::Line } else { Unit::Cell };
-                    terminal.select_from(at.column, at.row, unit);
+            KeyCode::Char('$' | 'w' | 'b') => {
+                let line = at.text(at.row, 0..at.screen.width());
+                at.column = match key.code {
+                    KeyCode::Char('$') => display_width(&line).saturating_sub(1),
+                    _ => word(&line, at.column, key.code == KeyCode::Char('w')),
                 }
+                .min(at.screen.width() - 1);
+            }
+            KeyCode::Char('0') => at.column = 0,
+            KeyCode::Char(c @ ('v' | 'V' | ' ')) => {
+                let shape = match c {
+                    'V' => Shape::Rows,
+                    'v' if ctrl => Shape::Block,
+                    _ => Shape::Text,
+                };
+                at.anchor = match at.anchor {
+                    Some((_, _, old)) if old == shape => None,
+                    Some((row, column, _)) => Some((row, column, shape)),
+                    None => Some((at.row, at.column, shape)),
+                };
             }
             _ => {}
         }
-        at.column = at.column.min(rect.width.saturating_sub(1));
-        if at.selecting {
-            terminal.select_to(at.column, at.row);
-        }
-        self.reading = Some(at);
-    }
-
-    fn stop_reading(&mut self, copied: Option<String>) {
-        self.reading = None;
-        if let Some(view) = self.target().and_then(|key| self.views.get(&key)) {
-            view.terminal().unselect();
-            view.terminal().scroll_to_end();
-        }
-        self.copied.extend(copied.filter(|text| !text.is_empty()));
     }
 
     pub fn open_url(&mut self) {
@@ -141,11 +151,127 @@ impl App {
     }
 }
 
-/// The text of a row in view.
-fn row_text(snapshot: &Snapshot, scrolled: usize, row: u16) -> String {
-    let at = (snapshot.screen + usize::from(row)).checked_sub(scrolled);
-    let line = at.and_then(|at| snapshot.lines.get(at));
-    line.map_or_else(String::new, |line| line.text.clone())
+impl Reading {
+    fn step(&mut self, by: isize) {
+        let last = usize::from(self.screen.height() - 1);
+        self.row = self
+            .row
+            .saturating_add_signed(by)
+            .min(self.history.len() + last);
+        self.top = self.top.clamp(self.row.saturating_sub(last), self.row);
+    }
+
+    pub fn mouse(&mut self, event: MouseEvent) {
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
+                self.column = event.column.min(self.screen.width() - 1);
+                self.row = self.top + usize::from(event.row.min(self.screen.height() - 1));
+                if matches!(event.kind, MouseEventKind::Down(_)) {
+                    self.anchor = Some((self.row, self.column, Shape::Text));
+                }
+            }
+            MouseEventKind::ScrollUp => self.step(-3),
+            MouseEventKind::ScrollDown => self.step(3),
+            _ => {}
+        }
+    }
+
+    fn columns(&self, row: usize) -> Option<Range<u16>> {
+        let (y, x, shape) = self.anchor?;
+        let (a, b) = ((y, x), (self.row, self.column));
+        let ((first, left), (last, right)) = (a.min(b), a.max(b));
+        if !(first..=last).contains(&row) {
+            return None;
+        }
+        let width = self.screen.width();
+        Some(match shape {
+            Shape::Rows => 0..width,
+            Shape::Block => left.min(right)..left.max(right) + 1,
+            Shape::Text => {
+                let start = if row == first { left } else { 0 };
+                let end = if row == last { right + 1 } else { width };
+                start..end
+            }
+        })
+    }
+
+    fn text(&self, row: usize, columns: Range<u16>) -> String {
+        let mut line;
+        let cells = if let Some(saved) = self.history.get(row) {
+            line = Grid::new(self.screen.width(), 1);
+            line.as_mut_slice().put_str(0, 0, &saved.text, Style::new());
+            line.row(0)
+        } else {
+            self.screen.row((row - self.history.len()) as u16)
+        };
+        let mut text = String::new();
+        for x in columns {
+            let mut symbol = cells[usize::from(x)].symbol;
+            if symbol.is_continuation() {
+                if x == 0 || !text.is_empty() {
+                    continue;
+                }
+                symbol = cells[usize::from(x - 1)].symbol;
+            }
+            text.push_str(symbol.as_str());
+        }
+        text.truncate(text.trim_end().len());
+        text
+    }
+
+    fn selected(&self) -> Option<String> {
+        let (start, _, shape) = self.anchor?;
+        let first = start.min(self.row);
+        let mut text = String::new();
+        for row in first..=start.max(self.row) {
+            let wrapped =
+                shape != Shape::Block && self.history.get(row).is_some_and(|line| line.continues);
+            if row != first && !wrapped {
+                text.push('\n');
+            }
+            text.push_str(&self.text(row, self.columns(row)?));
+        }
+        Some(text)
+    }
+
+    pub fn paint(&self, grid: &mut Grid) {
+        grid.clone_from(&self.screen);
+        let height = grid.height();
+        let shift = (self.history.len() - self.top).min(usize::from(height)) as u16;
+        if shift > 0 {
+            grid.scroll_rows(0, height, -(shift as i16));
+        }
+        let mut slice = grid.as_mut_slice();
+        let selected = Style::new().fg(Color::Black).bg(Color::Cyan);
+        for y in 0..height {
+            let row = self.top + usize::from(y);
+            if let Some(line) = self.history.get(row) {
+                slice.put_str(0, y, &line.text, Style::new());
+                for (cols, style) in &line.spans {
+                    for x in cols.clone() {
+                        slice.restyle(x, y, *style);
+                    }
+                }
+            }
+            let lead = |x: u16| {
+                if slice.cell(x, y).is_some_and(|c| c.symbol.is_continuation()) {
+                    x.saturating_sub(1)
+                } else {
+                    x
+                }
+            };
+            let cursor = lead(self.column);
+            if let Some(cols) = self.columns(row) {
+                for x in lead(cols.start)..cols.end {
+                    slice.restyle(x, y, selected);
+                }
+            }
+            if row == self.row {
+                slice.restyle(cursor, y, Style::new().fg(Color::Black).bg(Color::Yellow));
+                slice.set_terminal_cursor_position(cursor, y);
+            }
+        }
+    }
 }
 
 /// The column of the next word of `line`, or of the one before.
@@ -182,6 +308,26 @@ fn last_url(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_can_copy_only_the_sidebar_in_reverse() {
+        let mut screen = Grid::new(14, 2);
+        screen
+            .as_mut_slice()
+            .put_str(0, 0, "漢字 │ preview", Style::new());
+        screen
+            .as_mut_slice()
+            .put_str(0, 1, "docs │ content", Style::new());
+        let reading = Reading {
+            screen,
+            history: vec![],
+            top: 0,
+            row: 0,
+            column: 0,
+            anchor: Some((1, 3, Shape::Block)),
+        };
+        assert_eq!(reading.selected().as_deref(), Some("漢字\ndocs"));
+    }
 
     #[test]
     fn the_last_link_is_found_without_punctuation() {

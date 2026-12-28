@@ -179,8 +179,7 @@ impl App {
         };
         let terminal = view.terminal();
         let at = local(event, rect);
-        // While one reads, the program does not get the mouse.
-        if self.reading.is_none() && terminal.mouse(at) {
+        if terminal.mouse(at) {
             if pressed {
                 self.pointer.held = Some(Held::Program(key));
             }
@@ -222,7 +221,6 @@ impl App {
             && window.focus != *key
         {
             window.focus = key.clone();
-            self.reading = None;
         }
     }
 

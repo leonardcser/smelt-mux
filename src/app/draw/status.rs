@@ -206,11 +206,7 @@ impl Painter<'_> {
         };
         let key = |command| app.keys.keys(Works::List, &command).unwrap_or_default();
         let front = |command| app.keys.keys(Works::Front, &command).unwrap_or_default();
-        if app.reading.is_some() {
-            hint("v", "select");
-            hint("y", "copy");
-            hint("q", "back");
-        } else if let Some(finder) = &app.finder {
+        if let Some(finder) = &app.finder {
             if finder.typing {
                 hint("enter", "open");
                 hint("C-t", "new terminal");

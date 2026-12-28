@@ -62,6 +62,12 @@ These are the ones you need most. `C-a ?` shows all of them.
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
 
+`C-a [` freezes the whole screen for copying, including the sidebar, previews,
+status line and dialogs. Move with `hjkl` or arrows. Use `v` for text, `V` for
+rows, `C-v` for a rectangle, or `C-a` to select the visible screen. You can also
+drag with the mouse. `y` or `enter` copies and returns, `q` returns without
+copying. In a window, move above the top to read the focused pane's history.
+
 A new agent takes what you type at once, while its session still starts. If that
 fails, your text stays and `enter` tries again. For this, smelt-mux keeps one
 more `smelt` running for every machine it is connected to.
