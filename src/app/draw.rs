@@ -485,12 +485,12 @@ impl Painter<'_> {
     }
 }
 
-/// How busy a machine is, after its name in at least `width` cells. The numbers
+/// How busy a machine is, after its name in `width` cells. The numbers
 /// take the same room whatever they are.
 fn load(station: &Station, width: u16) -> Vec<(String, Style)> {
     let color = station.color.unwrap_or(QUIET);
-    let name = &station.machine.name;
-    let gap = width.saturating_sub(display_width(name)).into();
+    let name = shorten(&station.machine.name, width);
+    let gap = width.saturating_sub(display_width(&name)).into();
     let mut parts = vec![(format!(" {name}{:gap$} ", ""), fg(color))];
     parts.extend(readings(station));
     parts
@@ -527,6 +527,7 @@ async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
     use crate::source::{Item, News};
 
     let mut app = super::tests::app();
+    app.stations[0].machine.name = "long-host-name-".repeat(5);
     let machine = app.stations[0].machine.name.clone();
     let source = app.stations[0].feeds[1].source.name().to_owned();
     let item = Item {
@@ -559,7 +560,8 @@ async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
     };
     app.show_list(Tab::Agents);
     assert!(!render(&app, LIST, 20).contains("cpu 99%"));
-    assert!(render(&app, STATUS, 1).ends_with("cpu 99% mem 98% disk 94%"));
+    let status = render(&app, STATUS, 1);
+    assert!(status.ends_with("cpu 99% mem 98% disk 94%"), "{status}");
     app.show_list(Tab::Usage);
     assert!(!render(&app, STATUS, 1).contains('%'));
     app.open(&Key {

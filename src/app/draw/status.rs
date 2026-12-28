@@ -119,7 +119,8 @@ impl Painter<'_> {
             let mut stats = Vec::new();
             let mut room = slice.width().saturating_sub(col + 2);
             for station in stations {
-                let parts = load(station, 0);
+                let name = display_width(&station.machine.name).min(20);
+                let parts = load(station, name);
                 let width = parts.iter().map(|(s, _)| display_width(s)).sum::<u16>();
                 if width <= room {
                     stats.extend(parts);
