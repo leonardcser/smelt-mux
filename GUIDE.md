@@ -109,7 +109,7 @@ In the list:
 | `h`, `l`                    | Fold what it started, or unfold it        |
 | `zM`, `zR`                  | Fold all, unfold all                      |
 | `v`                         | Select several                            |
-| `n`, `N`                    | The next that needs you, the one before   |
+| `n`, `N`                    | Next/previous unread, else busy or waiting |
 | `/`                         | Find                                      |
 | `tab`, `S-tab`              | The next view, the one before             |
 

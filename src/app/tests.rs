@@ -1050,6 +1050,29 @@ fn tree(app: &App) -> String {
     rows.collect()
 }
 
+#[tokio::test]
+async fn call_keys_cycle_active_agents_when_none_need_you() {
+    let mut app = app();
+    let mut agents = [
+        ("a1", "", State::Working),
+        ("a2", "", State::Waiting),
+        ("a3", "", State::NeedsYou),
+    ];
+    app.learn(0, AGENT, started(&agents));
+    app.show_list(Tab::Agents);
+    press(&mut app, "ggn");
+    assert_eq!(list(&app), "a1 a2 >a3");
+
+    agents[2].2 = State::Working;
+    app.learn(0, AGENT, started(&agents));
+    press(&mut app, "n");
+    assert_eq!(list(&app), ">a1 a2 a3");
+    press(&mut app, "n");
+    assert_eq!(list(&app), "a1 >a2 a3");
+    press(&mut app, "NN");
+    assert_eq!(list(&app), "a1 a2 >a3");
+}
+
 const TEAM: [(&str, &str, State); 7] = [
     ("a1", "", State::Idle),
     ("a2", "", State::Idle),

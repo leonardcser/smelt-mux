@@ -329,7 +329,7 @@ impl App {
         self.close(&what, keys);
     }
 
-    /// Goes to the next agent that wants the user to look.
+    /// In the list, fall back to agents still working when none need attention.
     pub fn next_call(&mut self, forward: bool) {
         if self.screen == Screen::List && self.tab != Tab::Agents {
             self.show_list(Tab::Agents);
@@ -347,7 +347,15 @@ impl App {
             let item = self.item(key);
             item.is_some_and(|item| self.status(key, item).calls())
         };
-        let Some(next) = keys.iter().find(calls).cloned() else {
+        let active = |key: &&Key| {
+            self.item(key)
+                .is_some_and(|item| item.state.is_under_way() && self.section(key, item).is_none())
+        };
+        let mut next = keys.iter().find(calls);
+        if next.is_none() && self.screen == Screen::List {
+            next = keys.iter().find(active);
+        }
+        let Some(next) = next.cloned() else {
             self.message = Some("no agent needs you".into());
             return;
         };
