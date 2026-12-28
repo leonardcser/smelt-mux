@@ -122,10 +122,14 @@ impl App {
         }
     }
 
-    /// Presses a key after the prefix.
-    fn command(&self, key: char) {
+    fn prefix(&self) {
         let prefix = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
         self.0.key(prefix);
+    }
+
+    /// Presses a key after the prefix.
+    fn command(&self, key: char) {
+        self.prefix();
         self.press(&key.to_string());
     }
 
@@ -198,5 +202,31 @@ async fn a_paste_reaches_the_program_in_front_but_not_through_the_help() {
     app.0.paste("echo seen");
     app.shows("$ echo seen").await;
     assert!(!app.screen().contains("hidden"));
+    app.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_knows_no_keys_is_told_them() {
+    let home = Home::new();
+    let app = home.app(&[]);
+    app.shows("open a terminal here").await;
+    app.press("t");
+    app.shows("$").await;
+    app.prefix();
+    app.shows("split to the right").await;
+    app.press("%");
+    app.until("split", |screen| {
+        let first = screen.lines().next().unwrap_or_default();
+        first.matches('$').count() == 2 && !screen.contains("split to the right")
+    })
+    .await;
+    app.command('?');
+    app.shows("any key more").await;
+    app.press(" ");
+    app.shows("any key back").await;
+    assert!(app.screen().contains("wider list"));
+    app.press(" ");
+    app.until("no help", |screen| !screen.contains("KEYS"))
+        .await;
     app.quit().await;
 }

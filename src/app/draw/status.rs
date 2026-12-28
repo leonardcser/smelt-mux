@@ -1,4 +1,4 @@
-//! The status line at the bottom, and the page with all keys.
+//! The status line at the bottom.
 
 use smelt_style::style::{Color, Style};
 use smelt_term::display_width;
@@ -60,18 +60,23 @@ impl Painter<'_> {
                 slice.put_str(col, 0, hint, bar.fg(DIM));
                 return;
             }
-            Some(Overlay::Help) => {
+            Some(Overlay::Help(page)) => {
                 badge(slice, "KEYS", Color::White);
-                let parts = [
-                    ("any key".to_owned(), fg(Color::White).bold()),
-                    (" back".to_owned(), fg(DIM)),
-                ];
+                let mut parts = Vec::new();
+                let hints: &[_] = match page.is_last() {
+                    true => &[("any key", " back")],
+                    false => &[("any key", " more  "), ("esc", " back")],
+                };
+                for (key, about) in hints {
+                    parts.push(((*key).to_owned(), fg(Color::White).bold()));
+                    parts.push(((*about).to_owned(), fg(DIM)));
+                }
                 put_right(slice, 0, &parts);
                 return;
             }
             None => {}
         }
-        // After the prefix all stays as it is, like in tmux.
+        // What follows the prefix shows in a panel above, once the user waits.
         if !app.strokes.is_empty() && app.strokes[0] != app.keys.prefix {
             let col = badge(slice, &label(&app.strokes), AGENT);
             self.next_keys(slice, col);
@@ -245,54 +250,6 @@ impl Painter<'_> {
             let bold = fg(Color::White).bg(BAR).bold();
             col = slice.put_str(col, 0, &keys, bold) + 1;
             col = slice.put_str(col, 0, &binding.about, fg(DIM).bg(BAR)) + 2;
-        }
-    }
-
-    pub fn help(&mut self, slice: &mut GridSlice<'_>) {
-        let rows = usize::from(slice.height().saturating_sub(1)).max(1);
-        let mut lines = Vec::new();
-        for (works, title) in [(Works::Front, "Everywhere"), (Works::List, "In the list")] {
-            if !lines.is_empty() {
-                lines.push(None);
-            }
-            lines.push(Some((title.to_owned(), String::new())));
-            let mut known: Vec<(String, &str)> = Vec::new();
-            for binding in self.app.keys.bindings.iter() {
-                if binding.place != works {
-                    continue;
-                }
-                let keys = label(&binding.strokes);
-                // The same command on several keys is one line.
-                match known.iter_mut().find(|(_, about)| *about == binding.about) {
-                    Some((line, _)) => {
-                        if !matches!(binding.command, Command::SelectWindow(_)) {
-                            line.push_str(&format!(", {keys}"));
-                        }
-                    }
-                    _ => known.push((keys, &binding.about)),
-                }
-            }
-            let known = known.into_iter();
-            lines.extend(known.map(|(keys, about)| Some((keys, about.to_owned()))));
-        }
-        let keys = lines.iter().flatten().map(|(keys, _)| display_width(keys));
-        let keys = keys.max().unwrap_or(0) + 2;
-        let abouts = lines
-            .iter()
-            .flatten()
-            .map(|(_, about)| display_width(about));
-        let column = keys + abouts.max().unwrap_or(0) + 3;
-        for (at, line) in lines.iter().enumerate() {
-            let Some((keys_text, about)) = line else {
-                continue;
-            };
-            let (col, row) = (2 + (at / rows) as u16 * column, 1 + (at % rows) as u16);
-            if about.is_empty() {
-                slice.put_str(col, row, keys_text, fg(AGENT).bold());
-            } else {
-                slice.put_str(col, row, keys_text, fg(Color::White).bold());
-                slice.put_str(col + keys, row, about, fg(QUIET));
-            }
         }
     }
 }

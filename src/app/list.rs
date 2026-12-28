@@ -8,11 +8,18 @@ use super::keys::Command;
 use super::rows::{self, Entry, Row, Section, Tab};
 use super::space::{Key, Space, Window};
 use super::state::Mark;
-use super::{App, Screen};
+use super::{App, Feed, Link, Screen};
 use crate::source::Item;
 
 /// Its rows.
 impl App {
+    /// Whether all machines said what runs, and the list has nothing to show.
+    pub fn is_blank(&self) -> bool {
+        let waits = |feed: &Feed| feed.link == Link::Waiting;
+        let mut feeds = self.stations.iter().flat_map(|station| &station.feeds);
+        self.rows.is_empty() && self.tab != Tab::Usage && self.finder.is_none() && !feeds.any(waits)
+    }
+
     /// The rows of the list, with the sections that are open. `kept` show even
     /// where they are folded away.
     pub fn list_rows(&self, is_open: impl Fn(Section) -> bool, kept: &[Key]) -> Vec<Row> {

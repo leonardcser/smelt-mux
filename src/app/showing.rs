@@ -122,6 +122,9 @@ impl App {
         if blank {
             wait = Some(wait.unwrap_or(Duration::MAX).min(LOOK));
         }
+        if let Some(rest) = self.next_keys_in().filter(|rest| !rest.is_zero()) {
+            wait = Some(wait.unwrap_or(Duration::MAX).min(rest));
+        }
         wait
     }
 

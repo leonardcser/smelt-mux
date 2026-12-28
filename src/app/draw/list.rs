@@ -16,7 +16,7 @@ use crate::app::finder::{Candidate, Place, Scope, matched};
 use crate::app::rows::{Row, Section, Tab};
 use crate::app::space::{Key, Project, Window};
 use crate::app::state::Status;
-use crate::app::{App, Hit, Link, Station};
+use crate::app::{App, Hit, Link};
 use crate::places;
 use crate::source::{Item, Model, State};
 
@@ -38,18 +38,12 @@ impl Painter<'_> {
             let trouble = shorten(&trouble, width.saturating_sub(2));
             slice.put_str(1, row, &trouble, fg(color));
         }
-        if app.rows.is_empty() {
-            let waits = |station: &Station| {
-                let mut links = station.feeds.iter().map(|feed| &feed.link);
-                links.any(|link| *link == Link::Waiting)
-            };
+        if app.is_blank() {
             let text = match app.tab {
-                _ if app.stations.iter().any(waits) => "",
-                Tab::Agents => "no agents - a starts one, / finds a directory",
-                _ => "no open projects - / finds one",
+                Tab::Agents => "no agents",
+                _ => "no open projects",
             };
             slice.put_str(1, 1, &shorten(text, width.saturating_sub(2)), fg(DIM));
-            return;
         }
         for (row, at) in (app.top..app.rows.len()).take(height).enumerate() {
             let row = row as u16;

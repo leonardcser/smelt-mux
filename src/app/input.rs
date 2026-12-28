@@ -9,7 +9,7 @@ use smelt_term::{SplitPane, Surface};
 use super::draw::PANES;
 use super::finder::Scope;
 use super::keys::{Command, Match, Stroke};
-use super::overlay::{Ask, Overlay, edit};
+use super::overlay::{Ask, Overlay, Page, edit};
 use super::rows::Tab;
 use super::space::{Direction, Space};
 use super::start::Spot;
@@ -19,6 +19,8 @@ use crate::source::Kind;
 
 /// How long the prefix still counts after a key that may repeat, like in tmux.
 const REPEAT: Duration = Duration::from_millis(500);
+/// How long after the prefix the keys show that can follow it.
+const HESITATES: Duration = Duration::from_millis(500);
 /// How often a count like in `5j` repeats a key at most.
 const MOST_TIMES: u32 = 999;
 /// How many cells a key moves an edge by.
@@ -125,6 +127,12 @@ impl App {
         self.screen == Screen::List && !types
     }
 
+    /// How long until the keys show that can follow the prefix, if it was pressed.
+    pub fn next_keys_in(&self) -> Option<Duration> {
+        let waits = self.strokes.first() == Some(&self.keys.prefix) && self.repeat.is_none();
+        waits.then(|| HESITATES.saturating_sub(self.struck.elapsed()))
+    }
+
     /// A key that may be part of a binding.
     fn stroke(&mut self, key: KeyEvent) {
         let is_ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
@@ -149,6 +157,7 @@ impl App {
         }
         let repeats = self.repeat.take();
         self.strokes.push(key.into());
+        self.struck = Instant::now();
         let mut found = self.keys.find(in_list, &self.strokes);
         let resizes = matches!(found, Match::Run(Command::Resize(_)));
         if repeats.is_some_and(|until| Instant::now() > until || !resizes) {
@@ -221,7 +230,7 @@ impl App {
                 None => self.message = Some("no last project".into()),
             },
             Command::Work(job, checkout) => self.work(*job, *checkout),
-            Command::Help => self.overlay = Some(Overlay::Help),
+            Command::Help => self.overlay = Some(Overlay::Help(Page::default())),
             Command::Quit => self.quit = true,
             Command::Close => {
                 if self.anchor.take().is_none() {

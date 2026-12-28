@@ -16,7 +16,7 @@ use super::start::Spot;
 use super::state::Saved;
 use super::*;
 use crate::config::Checkout;
-use crate::source::{Events, Later, Plan, Size, State};
+use crate::source::{Events, Later, Past, Plan, Size, State};
 
 const TERMINAL: usize = 0;
 const AGENT: usize = 1;
@@ -1341,7 +1341,7 @@ fn a_new_version_waits_until_nobody_is_there_and_nothing_would_be_lost() {
     assert!(!app.can_restart(), "the user may be back soon");
     app.left_at = Instant::now() - AWAY;
     assert!(app.can_restart());
-    app.overlay = Some(Overlay::Help);
+    app.command(&Command::Help);
     assert!(!app.can_restart());
     app.overlay = None;
     app.input(&mut Surface::default(), Event::FocusGained);
@@ -1394,4 +1394,120 @@ async fn nothing_goes_on_with_a_shell_that_exits_before_its_source_told_of_it() 
     show_ending(&mut app, &new, 0).await;
     assert_eq!(show(&app), "a[a1]");
     assert!(!app.lives.is_busy());
+}
+
+/// What the finder offers, the best first.
+fn found(app: &App) -> Vec<String> {
+    let finder = app.finder.as_ref().unwrap();
+    let rows = 0..finder.found.len();
+    rows.map(|row| finder.at(row).unwrap().text.clone())
+        .collect()
+}
+
+/// An agent that ended, by its ID, its title and when that was.
+fn ended(id: &str, title: &str, ended_at_ms: u64) -> Past {
+    let News::Items(mut items) = items(&[id]) else {
+        unreachable!()
+    };
+    Past {
+        item: items.remove(0),
+        title: title.into(),
+        ended_at_ms,
+    }
+}
+
+#[tokio::test]
+async fn the_history_goes_on_with_the_agent_that_ended_last() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1"]));
+    let mut helper = ended("a4", "look it up", 300);
+    helper.item.started_by = Some("a2".into());
+    let mut orphan = ended("a5", "clean up", 50);
+    orphan.item.started_by = Some("gone".into());
+    let past = vec![
+        ended("a1", "runs", 400),
+        ended("a2", "fix the parser", 100),
+        ended("b3", "write docs", 200),
+        helper,
+        orphan,
+    ];
+    app.learn_past(0, AGENT, past);
+    app.command(&Command::History);
+    let shown = ["b  write docs", "a  fix the parser", "a  clean up"];
+    assert_eq!(found(&app), shown);
+    // What another agent started shows once it is asked for.
+    press(&mut app, "look");
+    assert_eq!(found(&app), ["a  look it up"]);
+    app.command(&Command::History);
+    app.accept();
+    let last = key(&app, AGENT, "b3");
+    assert_eq!(reviving(&app), std::slice::from_ref(&last));
+    assert_eq!(app.target(), Some(last));
+    assert!(app.finder.is_none());
+}
+
+#[tokio::test]
+async fn a_closed_agent_is_the_first_in_the_history_at_once() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2"]));
+    app.learn_past(0, AGENT, vec![ended("a3", "before", 100)]);
+    press(&mut app, "ggdd");
+    let closed = key(&app, AGENT, "a1");
+    app.command(&Command::History);
+    assert_eq!(found(&app), ["a  a1", "a  before"]);
+    app.accept();
+    assert_eq!(app.target(), Some(closed.clone()));
+    // It is back, so there is nothing to undo.
+    app.command(&Command::Undo);
+    assert_eq!(app.message.as_deref(), Some("nothing to undo"));
+}
+
+#[tokio::test]
+async fn the_history_finds_what_was_said_after_what_the_titles_say() {
+    let mut app = app();
+    let past = vec![
+        ended("a1", "a crash", 100),
+        ended("a2", "other", 200),
+        ended("a3", "unrelated", 300),
+    ];
+    app.learn_past(0, AGENT, past);
+    app.command(&Command::History);
+    press(&mut app, "crash");
+    assert_eq!(found(&app), ["a  a crash"]);
+    let said = vec![key(&app, AGENT, "a2")];
+    app.learn_said("cra", vec![key(&app, AGENT, "a3")]);
+    app.learn_said("crash", said);
+    assert_eq!(found(&app), ["a  a crash", "a  other"]);
+}
+
+#[tokio::test]
+async fn an_agent_that_would_lose_something_asks_unless_its_user_went_on() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1", "a2"]));
+    let agent = key(&app, AGENT, "a1");
+    let refuses = || Err("the prompt has unsent text".into());
+    press(&mut app, "ggdd");
+    app.stopped(&agent, false, refuses());
+    let expected = "the prompt has unsent text, close \"a1\"?";
+    assert_eq!(question(&app).as_deref(), Some(expected));
+    press(&mut app, "n");
+    assert_eq!(list(&app), ">a1 a2");
+    press(&mut app, "ddj");
+    app.stopped(&agent, false, refuses());
+    assert_eq!(question(&app), None);
+    assert!(app.message.unwrap().contains("unsent text"));
+}
+
+#[test]
+fn a_closed_agent_that_slept_comes_back_asleep() {
+    let mut first = app();
+    first.learn(0, AGENT, items(&["a1", "a2"]));
+    let mut app = reopen(&first);
+    app.show_list(Tab::Agents);
+    press(&mut app, "ggdd");
+    assert_eq!(list(&app), ">a2");
+    press(&mut app, "u");
+    assert_eq!(app.agents().count(), 2);
+    assert!(app.sleeping(&key(&app, AGENT, "a1")));
+    assert!(reviving(&app).is_empty());
 }

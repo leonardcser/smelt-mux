@@ -263,6 +263,8 @@ pub struct App {
     pub reading: Option<Reading>,
     /// The keys of a binding so far.
     pub strokes: Vec<Stroke>,
+    /// When the last one came.
+    struck: Instant,
     /// How often to do the next one.
     pub count: Option<u32>,
     /// Until when the prefix still counts after a key that may repeat.
@@ -363,6 +365,7 @@ impl App {
             overlay: None,
             reading: None,
             strokes: Vec::new(),
+            struck: Instant::now(),
             count: None,
             repeat: None,
             message: None,

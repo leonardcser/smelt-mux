@@ -1,6 +1,7 @@
 //! What the app looks like.
 
 mod charts;
+mod keys;
 mod list;
 mod machines;
 mod status;
@@ -8,6 +9,7 @@ mod text;
 
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use smelt_style::style::{Color, Style};
 use smelt_term::geometry::Rect;
@@ -124,6 +126,12 @@ pub fn draw<W: Write>(
             app.top = scrolled(app.rows.len(), app.cursor, rows, top);
         }
     }
+    if let Some(page) = surface.paint_rect(PAGE) {
+        let pages = keys::help_pages(app, page.width, page.height);
+        if let Some(Overlay::Help(page)) = &mut app.overlay {
+            page.turn_within(pages);
+        }
+    }
     let mut hits = HitRegistry::new();
     let mut painter = Painter {
         app,
@@ -156,6 +164,9 @@ pub fn draw<W: Write>(
         });
         if let Some(window) = painter.app.space().and_then(Space::window) {
             painter.mark_focus(grid, &shown, window);
+        }
+        if painter.app.next_keys_in() == Some(Duration::ZERO) {
+            painter.prefix_keys(&mut grid.slice_mut(Rect::new(0, 0, width, height)));
         }
     })?;
     let frame = match output.is_used {
@@ -330,11 +341,15 @@ impl Painter<'_> {
                 let key = self.app.target();
                 if let Some(key) = key {
                     self.program(slice, &key, self.app.typing);
+                } else if self.app.is_blank() {
+                    self.welcome(slice);
                 }
             }
             STATUS => self.status_line(slice),
-            PAGE if self.app.is_covered() => self.help(slice),
-            PAGE => self.usage(slice),
+            PAGE => match self.app.overlay {
+                Some(Overlay::Help(page)) => self.help(slice, page),
+                _ => self.usage(slice),
+            },
             POPUP => {
                 if let Some(Overlay::Popup(popup)) = &self.app.overlay {
                     self.hits.record(slice.grid_rect(), Hit::Popup);

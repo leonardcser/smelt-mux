@@ -11,8 +11,27 @@ pub enum Overlay {
     Popup(Popup),
     Question(Question),
     Prompt(Prompt),
-    /// All the keys. Any key leaves it.
-    Help,
+    /// All the keys. Any key turns the page or leaves the last one, and
+    /// `esc` and `q` leave at once.
+    Help(Page),
+}
+
+/// Where the user is in the help, and how many pages that has at this size.
+#[derive(Clone, Copy, Default)]
+pub struct Page {
+    pub at: usize,
+    pages: usize,
+}
+
+impl Page {
+    pub fn is_last(self) -> bool {
+        self.at + 1 >= self.pages
+    }
+
+    pub fn turn_within(&mut self, pages: usize) {
+        self.pages = pages;
+        self.at = self.at.min(pages.saturating_sub(1));
+    }
 }
 
 /// A command that covers everything until it ends.
@@ -36,13 +55,18 @@ pub enum Ask {
 impl App {
     /// Whether the programs are out of sight.
     pub fn is_covered(&self) -> bool {
-        matches!(self.overlay, Some(Overlay::Popup(_) | Overlay::Help))
+        matches!(self.overlay, Some(Overlay::Popup(_) | Overlay::Help(_)))
     }
 
     pub fn overlay_key(&mut self, key: KeyEvent) {
         match &mut self.overlay {
             Some(Overlay::Popup(popup)) if popup.terminal.is_running() => popup.terminal.key(key),
-            Some(Overlay::Popup(_) | Overlay::Help) => self.overlay = None,
+            Some(Overlay::Help(page))
+                if !page.is_last() && !matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) =>
+            {
+                page.at += 1;
+            }
+            Some(Overlay::Popup(_) | Overlay::Help(_)) => self.overlay = None,
             Some(Overlay::Question(_)) => {
                 let answer = match key.code {
                     KeyCode::Char(c) => c.to_string(),
@@ -66,7 +90,7 @@ impl App {
             Some(Overlay::Popup(popup)) => popup.terminal.paste(text),
             Some(Overlay::Question(_)) => self.answer_question(""),
             Some(Overlay::Prompt(prompt)) => prompt.text.push_str(text.trim()),
-            Some(Overlay::Help) | None => {}
+            Some(Overlay::Help(_)) | None => {}
         }
     }
 
