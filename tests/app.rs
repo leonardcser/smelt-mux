@@ -165,7 +165,11 @@ async fn only_the_allowed_machine_can_read_terminals() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = Home::new();
-    let other = tempfile::tempdir_in("/tmp").unwrap();
+    // Leave room for a 63-byte host name in macOS's 104-byte socket path.
+    let other = tempfile::Builder::new()
+        .prefix("")
+        .tempdir_in("/tmp")
+        .unwrap();
     let binary = env!("CARGO_BIN_EXE_smelt-mux");
     let config = home.path().join("config/smelt-mux/config.toml");
     std::fs::write(
@@ -229,7 +233,13 @@ esac
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| {
+        panic!(
+            "sharing as {host}: {}\n{}",
+            String::from_utf8_lossy(&list().stderr),
+            app.screen()
+        )
+    });
     assert!(!home.path().join("denied").exists());
     let records: serde_json::Value = serde_json::from_slice(&list().stdout).unwrap();
     assert_eq!(records[0]["id"], id);
