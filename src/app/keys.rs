@@ -106,6 +106,7 @@ pub enum Command {
     BreakPane,
     ClosePane,
     Scroll,
+    Machines,
     OpenUrl,
     // In the list.
     Move(i32),
@@ -328,6 +329,7 @@ fn commands() -> Vec<(Place, &'static str, Command, &'static str, &'static str)>
         ),
         (Front, "close-pane", ClosePane, "<prefix>x", "close pane"),
         (Front, "scroll", Scroll, "<prefix>[", "scroll and copy"),
+        (Front, "machines", Machines, "<prefix>m", "machine stats"),
         (
             Front,
             "open-url",

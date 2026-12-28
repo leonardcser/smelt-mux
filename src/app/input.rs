@@ -82,9 +82,17 @@ impl App {
             }
             Event::Mouse(event) => match &mut self.reading {
                 Some(reading) => reading.mouse(event),
+                None if self.machine_top.is_some() => match event.kind {
+                    MouseEventKind::ScrollUp => self.scroll_machines(surface, -1),
+                    MouseEventKind::ScrollDown => self.scroll_machines(surface, 1),
+                    MouseEventKind::Down(_) => self.machine_top = None,
+                    _ => {}
+                },
                 None => self.mouse(surface, event),
             },
-            Event::Paste(text) if self.reading.is_none() => self.paste(&text),
+            Event::Paste(text) if self.reading.is_none() && self.machine_top.is_none() => {
+                self.paste(&text)
+            }
             Event::FocusGained => {
                 self.focused = true;
                 // Another app may have changed what both remember.
@@ -118,20 +126,32 @@ impl App {
             return;
         }
         let prefix = Stroke::from(key) == self.keys.prefix;
-        if self.overlay.is_some() {
-            // Only the copy binding reaches through a dialog or popup.
+        if self.overlay.is_some() || self.machine_top.is_some() {
+            // These layers can open over a dialog without dismissing it.
             self.strokes.push(key.into());
             if self.strokes[0] == self.keys.prefix
                 && self
                     .keys
                     .after(false, &self.strokes)
-                    .any(|b| b.command == Command::Scroll)
+                    .any(|b| matches!(b.command, Command::Scroll | Command::Machines))
             {
-                if self.keys.find(false, &self.strokes) == Match::Run(Command::Scroll) {
-                    self.strokes.clear();
-                    self.start_reading(surface);
-                } else {
-                    self.struck = Instant::now();
+                match self.keys.find(false, &self.strokes) {
+                    Match::Run(Command::Scroll) => self.start_reading(surface),
+                    Match::Run(Command::Machines) => self.toggle_machines(surface),
+                    _ => return,
+                }
+                self.strokes.clear();
+                return;
+            }
+            if self.machine_top.is_some() {
+                self.strokes.clear();
+                match key.code {
+                    KeyCode::Char('j') | KeyCode::Down => self.scroll_machines(surface, 1),
+                    KeyCode::Char('k') | KeyCode::Up => self.scroll_machines(surface, -1),
+                    KeyCode::Char('q' | 'm') | KeyCode::Esc | KeyCode::Enter => {
+                        self.machine_top = None
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -142,6 +162,21 @@ impl App {
             self.overlay_key(key);
         } else if prefix || !self.strokes.is_empty() || !self.search(key) {
             self.stroke(surface, key);
+        }
+    }
+
+    fn toggle_machines(&mut self, surface: &mut Surface) {
+        let _ = surface.cancel_split_drag();
+        self.pointer = Default::default();
+        self.machine_top = self.machine_top.is_none().then_some(0);
+    }
+
+    fn scroll_machines(&mut self, surface: &Surface, step: isize) {
+        if let Some(top) = &mut self.machine_top {
+            let rows = usize::from(surface.terminal_size().1.saturating_sub(3).max(1));
+            *top = top
+                .saturating_add_signed(step)
+                .min(self.stations.len().saturating_sub(rows));
         }
     }
 
@@ -196,6 +231,7 @@ impl App {
                 let count = self.count.take();
                 match (&command, count) {
                     (Command::Scroll, _) => self.start_reading(surface),
+                    (Command::Machines, _) => self.toggle_machines(surface),
                     (Command::Move(step), Some(count)) => self.step(step * count as i32, true),
                     (command, count) if command.repeats() => {
                         (0..count.unwrap_or(1)).for_each(|_| self.command(command));

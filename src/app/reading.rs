@@ -41,6 +41,7 @@ impl App {
         let mut history = Vec::new();
         if self.screen == Screen::Front
             && self.overlay.is_none()
+            && self.machine_top.is_none()
             && let Some((_, rect)) = self.focused_leaf()
             && let Some(view) = self.target().and_then(|key| self.views.get(&key))
         {

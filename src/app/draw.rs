@@ -188,7 +188,11 @@ pub fn draw<W: Write>(
         if let Some(window) = painter.app.space().and_then(Space::window) {
             painter.mark_focus(grid, &shown, window);
         }
-        if painter.app.overlay.is_none() && painter.app.next_keys_in() == Some(Duration::ZERO) {
+        if let Some(top) = painter.app.machine_top {
+            painter.machine_panel(&mut grid.as_mut_slice(), top);
+        } else if painter.app.overlay.is_none()
+            && painter.app.next_keys_in() == Some(Duration::ZERO)
+        {
             under_keys = Some(grid.clone());
             painter.prefix_keys(&mut grid.slice_mut(Rect::new(0, 0, width, height)));
         }
@@ -335,14 +339,11 @@ fn troubles(app: &App) -> Vec<(String, Color)> {
     });
     let builds = app.other_builds().into_iter();
     let builds = builds.map(|text| (text, Color::Yellow));
-    let offline = app.stations.iter().filter(|station| station.is_offline());
-    let offline: Vec<_> = offline.map(|it| it.machine.name.as_str()).collect();
-    let offline = (!offline.is_empty()).then(|| (format!("offline: {}", offline.join(", ")), DIM));
     let old = app.is_old.then(|| {
         let text = "smelt-mux updated, restarts while you are away";
         (text.to_owned(), Color::Yellow)
     });
-    troubles.chain(old).chain(builds).chain(offline).collect()
+    troubles.chain(old).chain(builds).collect()
 }
 
 struct Painter<'a> {
@@ -522,12 +523,11 @@ fn level(used: u8) -> Style {
 }
 
 #[tokio::test]
-async fn the_list_shows_disk_usage_and_the_focused_pane_warns_when_critical() {
+async fn the_list_shows_key_hints_and_the_focused_pane_warns_about_disk_space() {
     use crate::load::Load;
     use crate::source::{Item, News};
 
     let mut app = super::tests::app();
-    app.stations[0].machine.name = "long-host-name-".repeat(5);
     let machine = app.stations[0].machine.name.clone();
     let source = app.stations[0].feeds[1].source.name().to_owned();
     let item = Item {
@@ -562,8 +562,7 @@ async fn the_list_shows_disk_usage_and_the_focused_pane_warns_when_critical() {
     app.show_list(Tab::Agents);
     assert!(!render(&app, LIST, 20).contains("cpu 99%"));
     let status = render(&app, STATUS, 1);
-    assert!(status.ends_with("disk 94%"), "{status}");
-    assert_eq!(status.matches('%').count(), 1, "{status}");
+    assert!(status.ends_with("? keys"), "{status}");
     app.show_list(Tab::Usage);
     assert!(!render(&app, STATUS, 1).contains('%'));
     app.open(&Key {
@@ -576,7 +575,8 @@ async fn the_list_shows_disk_usage_and_the_focused_pane_warns_when_critical() {
     app.stations[0].machine.here = false;
     app.hear(0, crate::monitor::About::Latency(Some(24)));
     let status = render(&app, STATUS, 1);
-    assert!(status.contains("disk 95% ● 24ms"), "{status}");
+    assert!(status.contains("disk 95%"), "{status}");
+    assert!(!status.contains("24ms"));
     assert_eq!(status.matches('%').count(), 1);
 }
 

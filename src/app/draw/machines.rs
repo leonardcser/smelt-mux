@@ -34,6 +34,103 @@ const GPU: Color = rgb(175, 135, 175);
 const TOLD_MS: u64 = 40 * 1000;
 
 impl Painter<'_> {
+    /// Live readings over the current view. Keep the column edges fixed as values change.
+    pub(super) fn machine_panel(&self, screen: &mut GridSlice<'_>, top: usize) {
+        let stations = &self.app.stations;
+        let names = stations
+            .iter()
+            .map(|s| display_width(&s.machine.name))
+            .max()
+            .unwrap_or(0)
+            .clamp(10, 24);
+        let width = screen.width().min(names + 42);
+        let height = screen.height().min(stations.len().saturating_add(3) as u16);
+        let area = Rect::new(
+            (screen.width() - width) / 2,
+            (screen.height() - height) / 2,
+            width,
+            height,
+        );
+        let mut panel = screen.slice_mut(area);
+        let bar = super::BAR;
+        let header = fg(Color::White).bg(super::RAISED).bold();
+        let quiet = fg(QUIET).bg(bar);
+        panel.fill_row(0, header);
+        panel.put_str(2, 0, "Machines", header);
+        let rows = usize::from(height.saturating_sub(3).max(1));
+        let first = top.min(stations.len().saturating_sub(rows));
+        let hint = if stations.len() > rows {
+            format!(
+                "{}-{} of {}   j/k scroll   esc close",
+                first + 1,
+                first + rows,
+                stations.len()
+            )
+        } else {
+            "esc close".to_owned()
+        };
+        let at = width.saturating_sub(display_width(&hint) + 2);
+        if at > 10 {
+            panel.put_str(at, 0, &hint, fg(QUIET).bg(super::RAISED));
+        }
+        let name_width = names.min(width.saturating_sub(42).max(8));
+        let stride = if width < name_width + 42 { 6 } else { 7 };
+        let edge = |i: u16| 2 + name_width + (i + 1) * stride + if i == 4 { 2 } else { 0 };
+        panel.fill_row(1, quiet);
+        panel.put_str(2, 1, "HOST", quiet);
+        for (i, label) in ["CPU", "MEM", "GPU", "DISK", "RTT"].into_iter().enumerate() {
+            let end = edge(i as u16);
+            if end < width {
+                panel.put_str(end - display_width(label), 1, label, quiet);
+            }
+        }
+        for (i, station) in stations.iter().skip(first).take(rows).enumerate() {
+            let y = i as u16 + 2;
+            panel.fill_row(y, quiet);
+            let name = shorten(&station.machine.name, name_width);
+            panel.put_str(
+                2,
+                y,
+                &name,
+                fg(station.color.unwrap_or(Color::White)).bg(bar),
+            );
+            let offline = station.is_offline();
+            let Some(load) = station.load.filter(|_| !offline) else {
+                let state = if offline {
+                    "offline"
+                } else if station.trouble().is_some() {
+                    "unavailable"
+                } else {
+                    "connecting"
+                };
+                panel.put_str(name_width + 4, y, state, quiet);
+                continue;
+            };
+            let values = [Some(load.cpu), Some(load.memory), load.gpu, Some(load.disk)];
+            for (i, value) in values.into_iter().enumerate() {
+                let end = edge(i as u16);
+                if end >= width {
+                    continue;
+                }
+                if let Some(used) = value {
+                    let text = format!("{used}%");
+                    panel.put_str(end - display_width(&text), y, &text, level(used).bg(bar));
+                } else {
+                    panel.put_str(end - 1, y, "-", quiet);
+                }
+            }
+            if edge(4) < width {
+                let latency = station.latency_ms.filter(|_| !station.machine.here);
+                let text = latency.map_or_else(|| "-".to_owned(), |ms| format!("{ms}ms"));
+                let text = shorten(&text, stride + 1);
+                panel.put_str(edge(4) - display_width(&text), y, &text, quiet);
+            }
+        }
+        if height > 3 {
+            panel.fill_row(height - 1, quiet);
+        }
+    }
+
     /// The rows that the load takes if it can have `room`.
     pub(super) fn load_rows(&self, room: u16) -> u16 {
         match self.tall(room, USUAL) {

@@ -112,39 +112,7 @@ impl Painter<'_> {
             return;
         }
         let hints = self.hints();
-        if app.screen == Screen::List && app.tab != Tab::Usage {
-            let selected = app.target().map(|key| key.machine);
-            let mut stations: Vec<_> = app
-                .stations
-                .iter()
-                .filter_map(|s| Some((s, s.load?.disk)))
-                .collect();
-            stations.sort_by_key(|(s, _)| Some(&s.machine.name) != selected.as_ref());
-            let mut stats = Vec::new();
-            let mut room = slice.width().saturating_sub(col + 2);
-            for (station, disk) in stations {
-                let name = shorten(&station.machine.name, 20);
-                let parts = [
-                    (format!(" {name} "), fg(station.color.unwrap_or(QUIET))),
-                    ("disk ".into(), fg(DIM)),
-                    (format!("{disk}%"), level(disk)),
-                ];
-                let width = parts.iter().map(|(s, _)| display_width(s)).sum::<u16>();
-                if width <= room {
-                    stats.extend(parts);
-                    room -= width;
-                }
-            }
-            if !stats.is_empty() {
-                let mut both = hints;
-                both.extend(stats.iter().cloned());
-                if !put_right(slice, col, &both) {
-                    put_right(slice, col, &stats);
-                }
-                return;
-            }
-        }
-        let mut status = self.connection();
+        let mut status = self.warnings(slice.width().saturating_sub(col + 2));
         if !status.is_empty() {
             let end = status.len();
             status.extend(hints.iter().cloned());
@@ -155,31 +123,22 @@ impl Painter<'_> {
         put_right(slice, col, &hints);
     }
 
-    fn connection(&self) -> Vec<(String, Style)> {
-        let app = self.app;
+    fn warnings(&self, mut room: u16) -> Vec<(String, Style)> {
         let mut parts = Vec::new();
-        if app.screen != Screen::Front || app.finder.is_some() {
-            return parts;
-        }
-        let Some(station) = app.target().and_then(|key| app.station(&key.machine)) else {
-            return parts;
-        };
-        if let Some(load) = station.load
-            && load.disk >= CRITICAL
-        {
-            parts.push(("disk ".into(), fg(DIM)));
-            parts.push((format!("{}%  ", load.disk), level(load.disk)));
-        }
-        if !station.machine.here {
-            if station.is_offline() {
-                parts.push(("offline  ".into(), fg(DIM)));
-            } else if station.load.is_none() {
-                parts.push(("connecting  ".into(), fg(DIM)));
+        for station in &self.app.stations {
+            let (warning, style) = if station.is_offline() {
+                ("offline".to_owned(), fg(AGENT))
+            } else if let Some(load) = station.load.filter(|load| load.disk >= CRITICAL) {
+                (format!("disk {}%", load.disk), level(load.disk))
             } else {
-                parts.push(("● ".into(), fg(AGENT)));
-                if let Some(ms) = station.latency_ms {
-                    parts.push((format!("{ms}ms  "), fg(QUIET)));
-                }
+                continue;
+            };
+            let name = shorten(&station.machine.name, 16);
+            let text = format!("{name} {warning}  ");
+            let width = display_width(&text);
+            if width <= room {
+                parts.push((text, style));
+                room -= width;
             }
         }
         parts

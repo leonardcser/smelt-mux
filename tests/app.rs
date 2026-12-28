@@ -334,6 +334,30 @@ async fn copy_mode_reads_the_screen_beneath_the_prefix_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn machine_stats_toggle_over_help_without_typing_through() {
+    let home = Home::new();
+    let app = home.app(&["open", "."]);
+    app.shows("$").await;
+    app.command('m');
+    app.shows("Machines").await;
+    app.0.paste("not for shell");
+    app.command('m');
+    app.until("shell", |screen| !screen.contains("Machines"))
+        .await;
+    app.command('?');
+    app.shows("KEYS").await;
+    app.command('m');
+    app.shows("RTT").await;
+    app.press("q");
+    app.until("help", |s| s.contains("KEYS") && !s.contains("RTT"))
+        .await;
+    app.press("q");
+    app.press("echo visible\n");
+    app.shows("$ echo visible").await;
+    app.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn who_knows_no_keys_is_told_them() {
     let home = Home::new();
     let app = home.app(&[]);

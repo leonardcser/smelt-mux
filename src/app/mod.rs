@@ -263,6 +263,8 @@ pub struct App {
     pub finder: Option<Finder>,
     pub overlay: Option<Overlay>,
     pub reading: Option<Reading>,
+    /// First visible machine when the live stats panel is open.
+    machine_top: Option<usize>,
     /// The screen beneath the temporary prefix hints.
     under_keys: Option<smelt_term::Grid>,
     /// The keys of a binding so far.
@@ -370,6 +372,7 @@ impl App {
             finder: None,
             overlay: None,
             reading: None,
+            machine_top: None,
             under_keys: None,
             strokes: Vec::new(),
             struck: Instant::now(),

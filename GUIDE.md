@@ -49,6 +49,7 @@ These are the ones you need most. `C-a ?` shows all of them.
 | --------------------------- | ---------------------------------------- |
 | `C-a j`                     | The list of agents, with a live preview  |
 | `C-a s`, `C-a U`            | The projects, the usage                  |
+| `C-a m`                     | Toggle live machine stats                |
 | `C-a f`                     | Find an agent, a project or a directory  |
 | `C-a i`                     | The next agent that needs you            |
 | `C-a h`                     | The agents that ended, to go on with     |
@@ -61,6 +62,10 @@ These are the ones you need most. `C-a ?` shows all of them.
 | `C-a z`, `C-a x`            | Only this pane, end what is in it        |
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
+
+`C-a m` shows CPU, memory, GPU, disk and round-trip time without leaving your
+current view. Scroll with `j` and `k`. Press `esc` or `q` to return. The status
+line warns when a machine is offline or its disk is at least 95% full.
 
 `C-a [` freezes the whole screen for copying, including the sidebar, previews,
 status line and dialogs. Move with `hjkl` or arrows. Use `v` for text, `V` for

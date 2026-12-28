@@ -131,7 +131,10 @@ impl App {
     /// Whether the app can start again without its user noticing or losing
     /// anything.
     pub fn can_restart(&self) -> bool {
-        let is_open = self.finder.is_some() || self.overlay.is_some() || self.reading.is_some();
+        let is_open = self.finder.is_some()
+            || self.overlay.is_some()
+            || self.reading.is_some()
+            || self.machine_top.is_some();
         let is_busy = self.lives.is_busy() || self.awaited.is_some();
         !self.focused && self.left_at.elapsed() >= AWAY && !is_open && !is_busy
     }
