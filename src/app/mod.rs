@@ -76,9 +76,6 @@ const SLOW: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(8);
 /// How long the user is away before a new version of the app takes over.
 const AWAY: Duration = Duration::from_secs(60);
-/// How long an agent that ended here may still be reported. One that still is
-/// then runs on without the app.
-const LEAVE: Duration = Duration::from_secs(3);
 
 /// The colors of the names of other machines, in the order of the config.
 const COLORS: [Color; 6] = [
@@ -309,6 +306,8 @@ pub struct App {
     uploads: Vec<Upload>,
     /// A directory to show once its machine answers.
     awaited: Option<(usize, String)>,
+    /// Focus changes can wake a pane. Redrawing the same pane cannot.
+    last_focus: Option<Key>,
     reviving: HashSet<Key>,
     /// The windows they were in.
     stopping: HashMap<Key, Option<usize>>,
@@ -320,8 +319,6 @@ pub struct App {
     starters: BTreeMap<Key, Key>,
     /// How the agents in the list hang together.
     twigs: BTreeMap<Key, Twig>,
-    /// Agents that ended here, which their source has yet to tell.
-    leaving: HashMap<Key, Instant>,
     /// Why some cannot show.
     pub failed: HashMap<Key, String>,
     /// To undo, the last one at the end.
@@ -377,7 +374,7 @@ impl App {
             true => Screen::List,
             false => Screen::Front,
         };
-        Ok(Self {
+        let mut app = Self {
             stations: stations.collect(),
             keys,
             saved,
@@ -427,13 +424,13 @@ impl App {
             typed: HashMap::new(),
             uploads: Vec::new(),
             awaited: None,
+            last_focus: None,
             reviving: HashSet::new(),
             stopping: HashMap::new(),
             closed: None,
             homes: BTreeMap::new(),
             starters: BTreeMap::new(),
             twigs: BTreeMap::new(),
-            leaving: HashMap::new(),
             failed: HashMap::new(),
             done: Vec::new(),
             undone: Vec::new(),
@@ -445,7 +442,9 @@ impl App {
             quit: false,
             find: config.find,
             tell,
-        })
+        };
+        app.restore_agents();
+        Ok(app)
     }
 
     pub fn station(&self, name: &str) -> Option<&Station> {
@@ -466,23 +465,46 @@ impl App {
         self.kind(key) == Some(Kind::Agent)
     }
 
-    /// What is known of something that runs, or that will soon.
     fn item(&self, key: &Key) -> Option<&Item> {
-        self.items.get(key).or_else(|| self.expected.get(key))
+        self.items
+            .get(key)
+            .or_else(|| self.expected.get(key))
+            .or_else(|| self.saved.agent(key).map(|agent| &agent.item))
     }
 
-    /// The agents that run or will soon, without those that end.
+    /// Live reports take precedence over starts and sleeping conversations.
     fn agents(&self) -> impl Iterator<Item = (&Key, &Item)> {
-        let mut expected = self.expected.iter();
-        let expected =
-            std::iter::from_fn(move || expected.find(|(key, _)| !self.items.contains_key(key)));
-        let agents = self.items.iter().chain(expected);
-        agents.filter(|(key, _)| self.is_agent(key) && !self.ends(key))
+        let expected = self
+            .expected
+            .iter()
+            .filter(|(key, _)| !self.items.contains_key(key));
+        let sleeping = self
+            .saved
+            .agents()
+            .filter(|agent| {
+                !self.items.contains_key(&agent.key) && !self.expected.contains_key(&agent.key)
+            })
+            .map(|agent| (&agent.key, &agent.item));
+        self.items
+            .iter()
+            .chain(expected)
+            .chain(sleeping)
+            .filter(|(key, _)| self.is_agent(key) && !self.ends(key))
+    }
+
+    fn sleeping(&self, key: &Key) -> bool {
+        !self.items.contains_key(key)
+            && !self.fresh.contains(key)
+            && !self.reviving.contains(key)
+            && !self.starting.contains_key(key)
+            && !self.expected.contains_key(key)
+            && !self.ends(key)
+            && (self.saved.agent(key).is_some() || self.window_of(key).is_some())
     }
 
     /// Whether it is about to be gone, whatever its source still tells.
     fn ends(&self, key: &Key) -> bool {
-        self.stopping.contains_key(key) || self.leaving.contains_key(key)
+        self.stopping.contains_key(key)
     }
 
     /// The machines that run other builds than this one, which may not understand
@@ -630,10 +652,12 @@ impl App {
         };
         let name = station.machine.name.clone();
         let source = station.feeds[feed].source.name();
+        let terminals = station.feeds[feed].source.kind() == Kind::Terminal;
         let was = std::mem::replace(&mut station.feeds[feed].link, Link::Up);
         let is_ours = |key: &Key| key.machine == name && key.source == source;
-        // What a preview left may be gone from what is told.
+        // Read session switches and shell exits before removing their views.
         self.follow();
+        self.drop_ended();
 
         let told: BTreeMap<Key, Item> = items
             .into_iter()
@@ -654,10 +678,10 @@ impl App {
         for key in gone {
             self.items.remove(&key);
             self.stopping.remove(&key);
-            self.leaving.remove(&key);
-            // One that went while nobody watched can come back.
-            if was == Link::Up && !self.reviving.contains(&key) {
-                self.drop_pane(&key);
+            // An empty inventory during shutdown is not a request to close.
+            if !self.reviving.contains(&key) {
+                self.failed.remove(&key);
+                self.drop_view(&key);
             }
         }
         self.fresh.retain(|key| !told.contains_key(key));
@@ -670,8 +694,28 @@ impl App {
             comes || !told.contains_key(key) && (was == Link::Up || !is_ours(key))
         });
         for (key, item) in &told {
+            if !self.items.contains_key(key) {
+                self.failed.remove(key);
+            }
+            if self.is_agent(key)
+                && !item.unused
+                && !self.ends(key)
+                && self.items.get(key) != Some(item)
+            {
+                self.unsaved |= self.saved.remember(key, item);
+            }
             if let Some(before) = self.items.get(key) {
                 self.unsaved |= self.saved.stay_parked(key, before, item);
+                // A different foreground process confirms the terminal moved on.
+                if terminals
+                    && before
+                        .process
+                        .zip(item.process)
+                        .is_some_and(|(old, new)| old != new)
+                    && let Some(pane) = self.pane_mut(key)
+                {
+                    self.unsaved |= pane.resume.take().is_some();
+                }
             }
             if item.watched {
                 self.unsaved |= self.saved.see(key, item);
@@ -700,20 +744,41 @@ impl App {
         }
         self.adopt(machine, feed);
         self.link();
+        if terminals {
+            self.restore_hosts(&name);
+        }
         self.find_starters();
-        self.name_panes();
+        self.update_panes();
         self.refresh();
     }
 
-    /// Remembers what the panes are called.
-    fn name_panes(&mut self) {
-        let named = self.panes().filter_map(|pane| {
-            let name = self.items.get(self.subject(&pane.key))?.label();
-            (name != pane.name).then(|| (pane.key.clone(), name))
-        });
-        for (key, name) in named.collect::<Vec<_>>() {
-            if let Some(pane) = self.pane_mut(&key) {
+    /// Keep the last confirmed conversation if the agent feed disappears first.
+    fn update_panes(&mut self) {
+        let shown: HashMap<_, _> = self
+            .homes
+            .iter()
+            .map(|(agent, home)| (home, agent))
+            .collect();
+        for pane in self.saved.spaces.iter_mut().flat_map(Space::panes_mut) {
+            let subject = shown.get(&pane.key).copied().unwrap_or(&pane.key);
+            let Some(item) = self.items.get(subject) else {
+                continue;
+            };
+            if subject != &pane.key
+                && !item.unused
+                && !self.stopping.contains_key(subject)
+                && pane.resume.as_ref() != Some(subject)
+            {
+                pane.resume = Some(subject.clone());
+                self.unsaved = true;
+            }
+            let name = item.label();
+            if pane.name != name {
                 pane.name = name;
+                self.unsaved = true;
+            }
+            if !item.cwd.is_empty() && pane.cwd != item.cwd {
+                pane.cwd.clone_from(&item.cwd);
                 self.unsaved = true;
             }
         }
@@ -760,6 +825,7 @@ impl App {
         let item = self.item(key)?;
         let pane = Pane {
             key: key.clone(),
+            resume: None,
             cwd: item.cwd.clone(),
             name: item.label(),
         };
@@ -814,10 +880,12 @@ impl App {
         self.reviving.remove(key);
         let id = match result {
             Ok(id) => id,
+            // A concurrent resume may have won before our reply arrived.
+            Err(_) if self.items.contains_key(key) && self.is_agent(key) => key.id.clone(),
             Err(error) => {
                 self.expected.remove(key);
                 self.stopping.remove(key);
-                if self.window_of(key).is_some() {
+                if self.window_of(key).is_some() || self.saved.agent(key).is_some() {
                     self.failed.insert(key.clone(), error);
                 } else {
                     self.message = Some(format!("{}: {error}", key.machine));
@@ -827,6 +895,9 @@ impl App {
             }
         };
         let new = Key { id, ..key.clone() };
+        if new != *key {
+            self.saved.forget(key);
+        }
         self.rename(key, &new);
         self.views.remove(key);
         if !self.items.contains_key(&new) {
@@ -864,35 +935,25 @@ impl App {
         }
     }
 
-    /// Closes the panes of what ended by itself, before its source tells.
+    /// A shell reports its own exit. A preview can exit successfully even when
+    /// shutdown killed the agent, so its exit never closes the conversation.
     fn drop_ended(&mut self) {
-        let left = self.leaving.len();
-        self.leaving.retain(|_, since| since.elapsed() < LEAVE);
-        let runs_on = self.leaving.len() < left;
-        let ended = self.views.ended();
-        let done = ended.filter(|(key, exit)| self.is_done(key, exit));
-        let done: Vec<_> = done.map(|(key, _)| key.clone()).collect();
+        let shells = self.views.ended().filter(|(key, exit)| {
+            matches!(exit, Exit::Code(_))
+                && self.kind(key) == Some(Kind::Terminal)
+                && !self.stays(key)
+                && self.subject(key) == *key
+                && !self
+                    .panes()
+                    .any(|pane| pane.key == **key && pane.resume.is_some())
+        });
+        let done: Vec<_> = shells.map(|(key, _)| key.clone()).collect();
         for key in &done {
-            if self.kind(key) == Some(Kind::Terminal) {
-                self.stopping.insert(key.clone(), None);
-            }
-            let agent = self.subject(key).clone();
-            if self.is_agent(&agent) {
-                self.leaving.insert(agent, Instant::now());
-            }
+            self.stopping.insert(key.clone(), None);
             self.drop_pane(key);
         }
-        if !done.is_empty() || runs_on {
+        if !done.is_empty() {
             self.refresh();
-        }
-    }
-
-    /// Whether there is nothing left to see of a program that ended.
-    fn is_done(&self, key: &Key, exit: &Exit) -> bool {
-        match (self.kind(key), exit) {
-            (_, Exit::Failed(_)) => false,
-            (Some(Kind::Terminal), _) => !self.stays(key),
-            (_, exit) => *exit == Exit::Code(0) || self.stopping.contains_key(key),
         }
     }
 
@@ -1026,6 +1087,9 @@ impl App {
     /// Puts an agent or a terminal in front, in a new window if it has none.
     pub fn open(&mut self, key: &Key) {
         let key = self.home(key).clone();
+        if self.sleeping(&key) {
+            self.last_focus = None;
+        }
         if let Some(at) = self.turn_to(&key).or_else(|| self.add_window(&key)) {
             self.turn_to(&key);
             self.go(at);
@@ -1163,6 +1227,7 @@ impl App {
                 continue;
             }
             let home = self.home(&agent).clone();
+            self.saved.forget(&agent);
             if self.items.contains_key(&agent) || self.fresh.contains(&agent) {
                 self.stop(&agent);
             } else if self.starting.contains_key(&home) || self.reviving.contains(&home) {
@@ -1210,6 +1275,11 @@ impl App {
     /// which `opens` if its user was there.
     fn take_back(&mut self, key: &Key, opens: bool) {
         self.done.retain(|change| change.stopped() != Some(key));
+        if self.is_agent(key)
+            && let Some(item) = self.items.get(key).filter(|item| !item.unused)
+        {
+            self.unsaved |= self.saved.remember(key, item);
+        }
         let home = self.home(key).clone();
         let window = self.stopping.remove(key).flatten();
         self.stopping.remove(&home);
@@ -1224,6 +1294,7 @@ impl App {
             let space = &mut self.saved.spaces[at];
             let last = space.windows.len() - 1;
             space.shift(last, window.min(last));
+            self.update_panes();
             if opens {
                 self.open(&home);
             }
@@ -1314,11 +1385,27 @@ impl App {
         self.follow();
         self.drop_ended();
         let (visible, focus) = self.in_view();
+        let ready = focus
+            .as_ref()
+            .filter(|key| self.feed(key).is_some_and(|feed| feed.link == Link::Up));
+        if self.popup.is_none() && !self.help && self.last_focus.as_ref() != ready {
+            self.last_focus = ready.cloned();
+            if let Some(key) = ready.filter(|key| self.sleeping(key))
+                && let Some(cwd) = self.cwd(key).map(str::to_owned)
+            {
+                self.failed.remove(key);
+                self.revive(key, cwd);
+            }
+        }
         let mut wait = None;
         let rest = REST.max(self.hold.pause());
         let rest = rest.saturating_sub(self.moved.elapsed());
         for key in &visible {
-            if self.screen == Screen::List && self.views.get(key).is_none() && !rest.is_zero() {
+            if self.screen == Screen::List
+                && !self.typing
+                && self.views.get(key).is_none()
+                && !rest.is_zero()
+            {
                 wait = Some(rest);
                 continue;
             }
@@ -1341,7 +1428,7 @@ impl App {
             kept.extend(near.into_iter().take(NEAR));
             kept.truncate(views::MOST);
             // One after the other, so they do not slow down what is in view.
-            let is_new = |key: &&Key| self.views.get(key).is_none();
+            let is_new = |key: &&Key| self.views.get(key).is_none() && self.items.contains_key(key);
             let next = kept.iter().find(is_new).filter(|_| !blank).cloned();
             if let Some(next) = next {
                 self.show(&next);
@@ -1380,8 +1467,7 @@ impl App {
             && self.unstarted.is_empty()
             && self.launches.is_empty()
             && self.reviving.is_empty()
-            && self.stopping.is_empty()
-            && self.leaving.is_empty())
+            && self.stopping.is_empty())
             || self.awaited.is_some();
         !self.focused && self.left_at.elapsed() >= AWAY && !is_open && !is_busy
     }
@@ -1462,8 +1548,8 @@ impl App {
     fn show(&mut self, key: &Key) {
         let shown = self.views.touch(key);
         let lost = self.views.get(key).map(|view| view.fate()) == Some(Fate::Lost);
-        let is_over = self.failed.contains_key(key) || self.leaving.contains_key(key);
-        if shown && !lost || is_over {
+        let is_over = self.failed.contains_key(key) || self.ends(key);
+        if shown && !lost || is_over || self.reviving.contains(key) {
             return;
         }
         let Some(feed) = self.feed(key).filter(|feed| feed.link == Link::Up) else {
@@ -1476,13 +1562,6 @@ impl App {
                     self.failed.insert(key.clone(), error);
                 }
             }
-        } else if !self.reviving.contains(key) && !self.starting.contains_key(key) {
-            let pane = self.panes().find(|pane| pane.key == *key).cloned();
-            if let Some(Pane { cwd, name, .. }) = pane {
-                self.expect(key, &cwd, Checkout::Selected, name);
-                self.revive(key, cwd);
-                self.refresh();
-            }
         }
     }
 
@@ -1491,13 +1570,16 @@ impl App {
         if self.begin_again(key) {
             return true;
         }
+        if self.sleeping(key) {
+            self.last_focus = None;
+            return true;
+        }
         let fate = self.views.get(key).map(|view| view.fate());
         let ended = matches!(fate, Some(Fate::Ended(_)));
         if ended {
             self.views.remove(key);
         }
-        let left = self.leaving.remove(key).is_some();
-        self.failed.remove(key).is_some() || ended || left
+        self.failed.remove(key).is_some() || ended
     }
 
     /// Why a pane cannot show anything for now.
@@ -1520,6 +1602,7 @@ impl App {
             None => Some(format!("{} is not in the config", key.machine)),
             Some(Link::Waiting) => Some(format!("connecting to {}", key.machine)),
             Some(Link::Down(error)) => Some(format!("{}: {error}", key.machine)),
+            Some(Link::Up) if self.sleeping(key) => Some("sleeping - enter to resume".into()),
             Some(Link::Up) => {
                 let is_slow = self.starts_for(key).is_some_and(|since| since >= SLOW);
                 is_slow.then(|| format!("waiting for {}", key.machine))

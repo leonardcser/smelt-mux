@@ -532,7 +532,7 @@ impl App {
             Command::Stash => self.toggle(Mark::Stashed),
             Command::Park => self.toggle(Mark::Parked),
             Command::ReadAll => {
-                let keys = self.items.keys().cloned().collect();
+                let keys = self.agents().map(|(key, _)| key.clone()).collect();
                 self.mark_all(keys, |saved, key, item| {
                     saved.see(key, item);
                 });

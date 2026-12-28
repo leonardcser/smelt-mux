@@ -12,7 +12,7 @@ use crate::source::State;
 impl App {
     /// Finds the agents that started others, on any machine.
     pub fn find_starters(&mut self) {
-        let agents = || self.items.iter().filter(|(key, _)| self.is_agent(key));
+        let agents = || self.agents();
         let by_id: BTreeMap<_, _> = agents().map(|(key, _)| (&*key.id, key)).collect();
         let starter = |item: &Item| {
             let address = item.started_by.as_deref()?;

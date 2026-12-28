@@ -18,6 +18,8 @@ use crate::terminal::state_dir;
 pub struct Saved {
     /// The open projects, the one used last at the end.
     pub spaces: Vec<Space>,
+    /// Open conversations, including those without a window.
+    agents: BTreeMap<String, Agent>,
     marks: BTreeMap<String, Marks>,
     /// The agents that do not hide those they started.
     unfolded: BTreeSet<String>,
@@ -26,6 +28,12 @@ pub struct Saved {
     /// The width of the list.
     pub sidebar: u16,
     pub visits: Visits,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Agent {
+    pub key: Key,
+    pub item: Item,
 }
 
 /// What the user thinks of an agent.
@@ -100,6 +108,7 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             spaces: Vec::new(),
+            agents: BTreeMap::new(),
             marks: BTreeMap::new(),
             unfolded: BTreeSet::new(),
             since_ms: now_ms(),
@@ -110,6 +119,51 @@ impl Default for Saved {
 }
 
 impl Saved {
+    pub fn agents(&self) -> impl Iterator<Item = &Agent> {
+        self.agents.values()
+    }
+
+    pub fn agent(&self, key: &Key) -> Option<&Agent> {
+        self.agents.get(&name(key))
+    }
+
+    pub fn remember(&mut self, key: &Key, item: &Item) -> bool {
+        let saved = Item {
+            id: item.id.clone(),
+            name: item.name.clone(),
+            project: item.project.clone(),
+            cwd: item.cwd.clone(),
+            branch: item.branch.clone(),
+            worktree: item.worktree.clone(),
+            created_at_ms: item.created_at_ms,
+            finished_at_ms: item.finished_at_ms,
+            started_by: item.started_by.clone(),
+            model: item.model.clone(),
+            ..Item::default()
+        };
+        let agent = self.agents.entry(name(key)).or_insert_with(|| Agent {
+            key: key.clone(),
+            item: Item::default(),
+        });
+        if agent.item == saved {
+            return false;
+        }
+        agent.item = saved;
+        true
+    }
+
+    pub fn forget(&mut self, key: &Key) -> bool {
+        if self.agents.remove(&name(key)).is_none() {
+            return false;
+        }
+        for pane in self.spaces.iter_mut().flat_map(Space::panes_mut) {
+            if pane.resume.as_ref() == Some(key) {
+                pane.resume = None;
+            }
+        }
+        true
+    }
+
     pub fn load() -> Result<Self> {
         let path = path()?;
         match std::fs::read(&path) {
@@ -242,7 +296,9 @@ impl Saved {
     /// Forgets the agents of a source that are gone.
     pub fn keep(&mut self, machine: &str, source: &str, lives: impl Fn(&str) -> bool) {
         let prefix = format!("{machine} {source} ");
-        let stays = |name: &String| name.strip_prefix(&prefix).is_none_or(&lives);
+        let stays = |name: &String| {
+            self.agents.contains_key(name) || name.strip_prefix(&prefix).is_none_or(&lives)
+        };
         self.marks.retain(|name, _| stays(name));
         self.unfolded.retain(stays);
     }

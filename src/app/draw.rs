@@ -71,8 +71,8 @@ const MODEL: u16 = 4;
 const WINDOW: u16 = 20;
 /// Marks a window without an agent.
 const TERMINAL: char = '>';
-/// Marks an agent that does not run, and does once someone looks at it.
-const ASLEEP: char = '◌';
+/// Marks a conversation that resumes when opened.
+const ASLEEP: char = 'z';
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
@@ -784,7 +784,7 @@ impl App {
     fn agent(&self, key: &Key) -> Option<(&Item, Status)> {
         let key = self.subject(key);
         let item = self.item(key)?;
-        self.is_agent(key).then(|| (item, self.status(key, item)))
+        (self.is_agent(key) && !self.sleeping(key)).then(|| (item, self.status(key, item)))
     }
 
     /// How an agent is, or nothing for a terminal without one.
@@ -895,6 +895,7 @@ impl App {
             _ => (fg(AGENT), fg(Color::DarkGrey)),
         };
         let (icon, color) = glyph(item, status, selected);
+        let icon = if self.sleeping(key) { ASLEEP } else { icon };
         let twig = self.twigs.get(key).cloned().unwrap_or_default();
         let lines = if selected { dim } else { fg(TREE) };
         let col = slice.put_str(LEFT, row, &twig.gutter, lines);
@@ -902,6 +903,7 @@ impl App {
 
         let age = match item.state {
             State::Working | State::Waiting => String::new(),
+            _ if item.created_at_ms == 0 && item.finished_at_ms.is_none() => String::new(),
             _ => age(item.finished_at_ms.unwrap_or(item.created_at_ms)),
         };
         let end = slice.width().saturating_sub(5);

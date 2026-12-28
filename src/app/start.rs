@@ -185,6 +185,7 @@ impl App {
     fn place_new(&mut self, key: &Key, cwd: &str, name: String, spot: Spot) {
         let pane = Pane {
             key: key.clone(),
+            resume: None,
             cwd: cwd.to_owned(),
             name,
         };

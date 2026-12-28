@@ -4,10 +4,53 @@
 use super::keys::Checkout;
 use super::rows::Row;
 use super::space::Key;
-use super::{App, Space, Station};
+use super::{App, Item, Space, Station};
 use crate::source::Kind;
 
 impl App {
+    /// A pane alone has enough information to list its agent before its first report.
+    pub fn restore_agents(&mut self) {
+        let missing = self
+            .saved
+            .spaces
+            .iter()
+            .flat_map(|space| space.panes().map(move |pane| (pane, &space.project)))
+            .filter(|(pane, _)| self.is_agent(&pane.key) && self.saved.agent(&pane.key).is_none());
+        let agents = missing.map(|(pane, project)| {
+            (
+                pane.key.clone(),
+                Item {
+                    id: pane.key.id.clone(),
+                    name: pane.name.clone(),
+                    cwd: pane.cwd.clone(),
+                    project: project.clone(),
+                    ..Item::default()
+                },
+            )
+        });
+        for (key, item) in agents.collect::<Vec<_>>() {
+            self.unsaved |= self.saved.remember(&key, &item);
+        }
+        self.find_starters();
+        self.refresh();
+    }
+
+    /// Only the terminal inventory can confirm that a saved shell is gone.
+    /// Its conversation takes over the pane without moving the split or focus.
+    pub fn restore_hosts(&mut self, machine: &str) {
+        let missing = self
+            .panes()
+            .filter(|pane| pane.key.machine == machine && !self.items.contains_key(&pane.key));
+        let hosts = missing.filter_map(|pane| Some((pane.key.clone(), pane.resume.clone()?)));
+        for (terminal, agent) in hosts.collect::<Vec<_>>() {
+            if self.window_of(&agent).is_some() || self.homes.contains_key(&agent) {
+                self.drop_pane(&terminal);
+            } else {
+                self.rename(&terminal, &agent);
+            }
+        }
+    }
+
     /// What to show to see `key`: the terminal that an agent runs in, or itself.
     pub fn home<'a>(&'a self, key: &'a Key) -> &'a Key {
         self.homes.get(key).unwrap_or(key)
@@ -72,6 +115,8 @@ impl App {
     }
 
     fn go_along(&mut self, old: &Key, new: &Key) {
+        // A session switch replaces the old conversation unless it still runs.
+        self.unsaved |= self.saved.forget(old);
         // The user goes on typing there.
         if let Some(row) = self.rows.get_mut(self.cursor)
             && row.agent() == Some(old)

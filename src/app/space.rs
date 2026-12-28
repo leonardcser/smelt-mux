@@ -53,6 +53,9 @@ pub enum Node {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pane {
     pub key: Key,
+    /// The conversation to resume if the terminal is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Key>,
     /// Where it works, to bring it back there.
     pub cwd: String,
     /// What it was called last, for while it does not run.
@@ -258,6 +261,7 @@ impl Space {
             let panes = window.panes.all_mut().into_iter();
             for pane in panes.filter(|pane| pane.key == *old) {
                 pane.key = new.clone();
+                pane.resume = None;
             }
             if window.focus == *old {
                 window.focus = new.clone();
@@ -394,6 +398,7 @@ impl Node {
     /// Stands in for a node while it moves.
     fn empty() -> Self {
         Self::Pane(Pane {
+            resume: None,
             key: Key {
                 machine: String::new(),
                 source: String::new(),
@@ -512,6 +517,7 @@ mod tests {
     fn pane(id: &str) -> Pane {
         Pane {
             key: key(id),
+            resume: None,
             cwd: "/".into(),
             name: String::new(),
         }

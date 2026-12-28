@@ -164,11 +164,12 @@ fn a_terminal_has_a_window_from_the_start_and_an_agent_once_opened() {
 }
 
 #[test]
-fn a_pane_closes_with_its_program_but_waits_for_a_lost_machine() {
+fn a_shell_keeps_its_place_across_shutdown_and_loss_of_connection() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));
     app.learn(0, TERMINAL, items(&["a2", "b1"]));
-    assert_eq!(show(&app), "b[b1] a[a2]");
+    assert_eq!(show(&app), "b[b1] a[a1 a2]");
+    app.end(&[key(&app, TERMINAL, "a1")]);
     app.learn(0, TERMINAL, News::Lost("gone".into()));
     app.learn(0, TERMINAL, items(&["b1"]));
     assert_eq!(show(&app), "b[b1] a[a2]");
@@ -179,6 +180,124 @@ fn a_pane_closes_with_its_program_but_waits_for_a_lost_machine() {
     app.revived(&old, Ok("a9".into()));
     app.learn(0, TERMINAL, items(&["b1", "a9"]));
     assert_eq!(show(&app), "b[b1] a[a9]");
+}
+
+/// Starts from the state on disk, with neither source connected yet.
+fn reopen(before: &App) -> App {
+    let mut next = app();
+    next.saved = serde_json::from_slice(&serde_json::to_vec(&before.saved).unwrap()).unwrap();
+    next.show_front();
+    next.restore_agents();
+    next
+}
+
+#[tokio::test]
+async fn sleeping_agents_are_listed_but_only_the_focused_one_restarts() {
+    let mut first = app();
+    first.learn(0, AGENT, items(&["a1", "a2", "a3"]));
+    let [one, two, three] = ["a1", "a2", "a3"].map(|id| key(&first, AGENT, id));
+    first.open(&one);
+    first.open(&two);
+    // Processes can disappear before the app stops.
+    first.learn(0, AGENT, items(&[]));
+    let mut app = reopen(&first);
+    assert_eq!(app.agents().count(), 3);
+    assert_eq!(app.target(), Some(two.clone()));
+    app.learn(0, AGENT, News::Lost("offline".into()));
+    app.settle();
+    assert!(app.reviving.is_empty());
+    app.learn(0, AGENT, items(&[]));
+    app.settle();
+    assert_eq!(app.reviving, HashSet::from([two.clone()]));
+    app.revived(&two, Err("unavailable".into()));
+    app.settle();
+    assert!(app.reviving.is_empty());
+    assert!(app.trouble(&two).unwrap().contains("unavailable"));
+    assert!(app.retry(&two));
+    app.settle();
+    assert!(app.reviving.contains(&two));
+    app.learn(0, AGENT, items(&["a2"]));
+    app.revived(&two, Err("already running".into()));
+    assert!(app.trouble(&two).is_none());
+    app.show_list(Tab::Agents);
+    app.select(&Row::Agent(three.clone()));
+    app.moved = Instant::now() - REST;
+    app.settle();
+    assert!(app.reviving.is_empty());
+    assert_eq!(app.agents().count(), 3);
+    app.open_row();
+    app.settle();
+    assert_eq!(app.reviving, HashSet::from([three]));
+    app.end(std::slice::from_ref(&one));
+    assert!(reopen(&app).item(&one).is_none());
+}
+
+#[tokio::test]
+async fn a_focused_agent_that_stops_waits_for_enter() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1"]));
+    let agent = key(&app, AGENT, "a1");
+    app.open(&agent);
+    app.settle();
+    app.learn(0, AGENT, items(&[]));
+    app.settle();
+    assert!(app.reviving.is_empty());
+    assert_eq!(
+        app.trouble(&agent).as_deref(),
+        Some("sleeping - enter to resume")
+    );
+    app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
+    app.settle();
+    assert!(app.reviving.contains(&agent));
+}
+
+#[test]
+fn a_saved_pane_alone_lists_its_agent_before_the_machine_connects() {
+    let mut first = app();
+    first.learn(0, AGENT, items(&["a1"]));
+    let agent = key(&first, AGENT, "a1");
+    first.open(&agent);
+    let mut state = serde_json::to_value(&first.saved).unwrap();
+    state.as_object_mut().unwrap().remove("agents");
+    first.saved = serde_json::from_value(state).unwrap();
+    let next = reopen(&first);
+    assert_eq!(list(&next), ">a1");
+    assert_eq!(next.cwd(&agent), Some("/a1"));
+}
+
+#[tokio::test]
+async fn a_terminal_restores_its_conversation_unless_it_is_still_running() {
+    let mut first = app();
+    first.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 12)]));
+    first.learn(0, AGENT, processes(&[("a2", 12)]));
+    let agent = key(&first, AGENT, "a2");
+    first.open(&agent);
+    for order in [[AGENT, TERMINAL], [TERMINAL, AGENT]] {
+        let mut app = reopen(&first);
+        let mut live = reopen(&first);
+        for feed in order {
+            app.learn(0, feed, items(&[]));
+            app.settle();
+            let running = if feed == AGENT {
+                processes(&[("a2", 12)])
+            } else {
+                processes(&[("a8", 7), ("a9", 12)])
+            };
+            live.learn(0, feed, running);
+            live.settle();
+        }
+        assert_eq!(show(&app), "a[a8 a2]");
+        assert_eq!(app.target(), Some(agent.clone()));
+        assert_eq!(app.reviving, HashSet::from([agent.clone()]));
+        assert_eq!(show(&live), "a[a8 a9]");
+        assert!(live.reviving.is_empty());
+        assert_eq!(live.subject(&live.target().unwrap()), &agent);
+        // During shutdown either inventory can empty first.
+        for feed in order {
+            live.learn(0, feed, items(&[]));
+        }
+        assert_eq!(reopen(&live).target(), Some(agent.clone()));
+    }
 }
 
 fn new_one(id: &str) -> New {
@@ -442,6 +561,10 @@ async fn a_terminal_and_the_agent_it_shows_are_one() {
     app.learn(0, AGENT, processes(&[("a1", 11)]));
     app.learn(0, TERMINAL, processes(&[("a8", 7), ("a9", 9)]));
     assert_eq!(app.window_name(&app.saved.spaces[0].windows[1]), "a9");
+    let mut next = reopen(&app);
+    next.learn(0, TERMINAL, items(&[]));
+    assert_eq!(show(&next), "a[a8 a9]");
+    assert!(next.sleeping(&key(&next, AGENT, "a2")));
 }
 
 /// Shows a preview of `key` that then says that it shows the session `id`.
@@ -669,7 +792,7 @@ async fn show_ending(app: &mut App, key: &Key, code: i32) {
 }
 
 #[tokio::test]
-async fn a_pane_closes_before_its_source_tells_that_the_program_ended() {
+async fn a_shell_exit_closes_its_pane_but_a_preview_exit_keeps_the_conversation() {
     let mut app = app();
     app.learn(0, AGENT, items(&["a1", "a2"]));
     app.learn(0, TERMINAL, items(&["b1", "b2"]));
@@ -682,10 +805,10 @@ async fn a_pane_closes_before_its_source_tells_that_the_program_ended() {
     assert_eq!(show(&app), "b[b1] a[a1 a2]");
 
     show_ending(&mut app, &agents[0], 0).await;
-    assert_eq!(show(&app), "b[b1] a[a2]");
-    // Something went wrong, so its user can read what.
     show_ending(&mut app, &agents[1], 1).await;
-    assert_eq!(show(&app), "b[b1] a[a2]");
+    app.learn(0, AGENT, items(&[]));
+    assert_eq!(show(&app), "b[b1] a[a1 a2]");
+    assert_eq!(reopen(&app).agents().count(), 2);
 }
 
 #[test]
@@ -799,9 +922,9 @@ async fn the_list_shows_what_the_user_did_before_a_source_tells() {
     app.learn(0, AGENT, items(&["a1", "a2", "a9"]));
     assert_eq!(list(&app), ">a9 a1 a2");
 
-    // Its program ends, which its source does not know for a while.
+    // Its user closes it, which its source does not know for a while.
     app.open(&agents[0]);
-    show_ending(&mut app, &agents[0], 0).await;
+    app.end(&agents[..1]);
     app.show_list(Tab::Agents);
     app.learn(0, AGENT, items(&["a1", "a2", "a9"]));
     assert_eq!(list(&app), ">a9 a2");
@@ -1010,6 +1133,7 @@ fn a_window_goes_to_the_project_that_its_agent_goes_to() {
     // Only its own pane leaves a split.
     let beside = Pane {
         key: key(&app, TERMINAL, "a3"),
+        resume: None,
         cwd: "/a".into(),
         name: String::new(),
     };

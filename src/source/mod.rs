@@ -110,8 +110,9 @@ pub enum News {
     Lost(String),
 }
 
-/// An agent or a terminal.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// An agent or a terminal. Only the details that survive a restart are saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub id: String,
     /// What it is about, in a few words.
@@ -122,23 +123,31 @@ pub struct Item {
     pub branch: String,
     /// The linked worktree it works in.
     pub worktree: String,
+    #[serde(skip)]
     pub state: State,
+    #[serde(skip)]
     pub since_ms: u64,
     pub created_at_ms: u64,
     /// When it last finished something its user may want to see.
     pub finished_at_ms: Option<u64>,
     /// Its user looks at it, wherever that is.
+    #[serde(skip)]
     pub watched: bool,
     /// Processes that it started still run.
+    #[serde(skip)]
     pub background: bool,
     /// Only its own terminal can end it.
+    #[serde(skip)]
     pub locked: bool,
     /// It stays once its program ends, with its last screen.
+    #[serde(skip)]
     pub stays: bool,
     /// The program that shows an agent on its machine, or the one in front in a
     /// terminal. If they are the same, so are the two.
+    #[serde(skip)]
     pub process: Option<u32>,
     /// An agent that nobody asked anything yet.
+    #[serde(skip)]
     pub unused: bool,
     /// The address of the agent that started it.
     pub started_by: Option<String>,
@@ -147,7 +156,7 @@ pub struct Item {
 }
 
 /// A model, and how hard it thinks.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Model {
     /// As its provider calls it, as in `claude-opus-5-6`.
     pub name: String,

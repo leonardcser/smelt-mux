@@ -6,6 +6,13 @@ The app runs on the machine in front of you and draws there. The agents and
 the terminals run where their code is, and run on when you close the app or
 lose the connection. Open it again and everything is where you left it.
 
+After a reboot, the focused pane comes back first. Sleeping agents (`z`) stay
+in the list. Open one to resume its conversation. Browsing the list does not
+start them. A terminal that showed Smelt resumes that conversation in its
+pane. Other terminals open a fresh shell in the last known directory, without
+rerunning commands. Closing a pane in smelt-mux forgets it. If a program
+disappears without a known exit, its place stays open.
+
 ## Get started
 
 You need smelt and smelt-mux on every machine, and `ssh` to get from yours to
@@ -154,6 +161,7 @@ The mark of an agent says how it is:
 | violet `?` | It waits for your answer                                     |
 | violet `●` | It finished something you have not seen                      |
 | grey `○`   | It is done                                                   |
+| `z`        | It sleeps. Open it to resume the conversation                |
 | `✓`        | Its whole task is done                                       |
 
 The end of a row says what the agent thinks with: `o56h` is Opus 5.6 at high
