@@ -32,6 +32,8 @@ pub const BUILD: &str = env!("SMELT_MUX_BUILD");
 #[serde(rename_all = "snake_case")]
 pub enum Line {
     Report(Report),
+    /// Reply to a ping on standard input.
+    Pong,
     /// How busy it was: at first all it knows, and then what is new.
     Past(Vec<Sample>),
     /// Someone on the machine wants to see a directory.
@@ -139,13 +141,19 @@ pub async fn watch() -> Result<()> {
     };
     let gone = async {
         let mut input = tokio::io::stdin();
-        while input.read(&mut [0; 64]).await.is_ok_and(|count| count > 0) {}
+        let mut byte = [0];
+        while input.read_exact(&mut byte).await.is_ok() {
+            if byte == [b'?'] {
+                print(&Line::Pong)?;
+            }
+        }
+        Ok(false)
     };
     let is_new: Result<bool> = tokio::select! {
         result = changes => result,
         result = opened => result,
         result = past => result,
-        () = gone => Ok(false),
+        result = gone => result,
     };
     if is_new? {
         drop(listener);

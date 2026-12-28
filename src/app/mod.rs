@@ -128,6 +128,7 @@ pub struct Station {
     /// Of its name. This machine goes without one.
     pub color: Option<Color>,
     pub load: Option<Load>,
+    pub latency_ms: Option<u64>,
     /// Oldest first.
     pub past: Vec<Sample>,
     pub feeds: Vec<Feed>,
@@ -147,6 +148,7 @@ impl Station {
         Self {
             color,
             load: None,
+            latency_ms: None,
             past: Vec::new(),
             feeds: feeds.collect(),
             builds: None,

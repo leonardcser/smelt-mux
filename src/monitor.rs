@@ -1,9 +1,9 @@
 //! Follows what the smelt-mux on a machine tells about it.
 
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 use tokio::time::sleep;
 
@@ -25,6 +25,8 @@ pub enum About {
     Now(Load, String, Builds),
     /// How busy it was, oldest first. Some of it may be known.
     Past(Vec<Sample>),
+    /// Round trip in milliseconds, or no reply yet.
+    Latency(Option<u64>),
     /// Someone there wants to see a directory.
     Open(String),
     /// It cannot tell for now.
@@ -86,15 +88,48 @@ impl Monitor {
             Err(error) => return error.to_string(),
         };
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut input = child.stdin.take().expect("piped");
+        let mut timer = tokio::time::interval(Duration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ready = false;
+        let mut sent = None;
+        loop {
+            let line = tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => line,
+                    _ => break,
+                },
+                _ = timer.tick(), if ready => {
+                    // Older watchers ignore pings. Keep at most one outstanding.
+                    if sent.is_none() {
+                        sent = Some(Instant::now());
+                        if let Err(error) = input.write_all(b"?").await {
+                            return error.to_string();
+                        }
+                    } else {
+                        ready = false;
+                        tell(About::Latency(None));
+                    }
+                    continue;
+                }
+            };
             // A login shell may print something first.
             match serde_json::from_str(&line) {
                 Ok(Line::Report(report)) => {
+                    if sent.is_none() {
+                        ready = !self.machine.here;
+                    }
                     tell(About::Now(report.load, report.home, report.builds));
                     self.set_terminals(Ok(report.terminals));
                 }
                 Ok(Line::Past(samples)) => tell(About::Past(samples)),
                 Ok(Line::Open(place)) => tell(About::Open(place)),
+                Ok(Line::Pong) => {
+                    if let Some(start) = sent.take() {
+                        ready = true;
+                        tell(About::Latency(Some(start.elapsed().as_millis() as u64)));
+                    }
+                }
                 Err(_) => {}
             }
         }

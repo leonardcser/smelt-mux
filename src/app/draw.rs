@@ -132,7 +132,7 @@ pub fn draw<W: Write>(
         } else {
             // Keep the first group heading in view when its first item is selected.
             let top = if app.cursor <= 1 { 0 } else { app.top };
-            let rows = list_rows(app, rect.height);
+            let rows = list_rows(app, rect.height, troubles(app).len());
             app.top = scrolled(app.rows.len(), app.cursor, rows, top);
         }
     }
@@ -311,8 +311,15 @@ fn finder_rows(height: u16) -> u16 {
     height.saturating_sub(2)
 }
 
-fn list_rows(app: &App, height: u16) -> usize {
-    usize::from(height).saturating_sub(troubles(app).len())
+/// Keep at least half of the sidebar for the list.
+fn list_rows(app: &App, height: u16, notices: usize) -> usize {
+    let room = usize::from(height).saturating_sub(notices);
+    let count = app.stations.len();
+    if count * 2 <= room / 2 {
+        room - count * 2
+    } else {
+        room - count.min(room / 2)
+    }
 }
 
 /// The machines that cannot tell what runs, and why, what is old and which
@@ -483,37 +490,88 @@ impl Painter<'_> {
 /// How busy a machine is, after its name in at least `width` cells. The numbers
 /// take the same room whatever they are.
 fn load(station: &Station, width: u16) -> Vec<(String, Style)> {
-    measures(station, width, 0)
-}
-
-/// The same, but the disk only once it is `disk_from` percent full.
-fn measures(station: &Station, width: u16, disk_from: u8) -> Vec<(String, Style)> {
     let color = station.color.unwrap_or(QUIET);
     let name = &station.machine.name;
     let gap = width.saturating_sub(display_width(name)).into();
     let mut parts = vec![(format!(" {name}{:gap$} ", ""), fg(color))];
+    parts.extend(readings(station));
+    parts
+}
+
+fn readings(station: &Station) -> Vec<(String, Style)> {
+    let mut parts = Vec::new();
     let Some(load) = station.load else {
         return parts;
     };
     let gpu = load.gpu.map(|gpu| ("gpu", gpu));
     let used = [("cpu", load.cpu), ("mem", load.memory), ("disk", load.disk)];
     for (name, used) in used.into_iter().chain(gpu) {
-        if name == "disk" && used < disk_from {
-            continue;
-        }
         parts.push((format!(" {name}"), fg(DIM)));
         parts.push((format!(" {used:>3}% "), level(used)));
     }
     parts
 }
 
+const CRITICAL: u8 = 95;
+
 /// How to show that `used` percent of something are.
 fn level(used: u8) -> Style {
     match used {
-        95.. => fg(Color::Red).bold(),
+        CRITICAL.. => fg(Color::Red).bold(),
         80.. => fg(Color::Yellow),
         _ => fg(QUIET),
     }
+}
+
+#[tokio::test]
+async fn the_sidebar_shows_load_and_the_focused_pane_warns_about_disk_space() {
+    use crate::load::Load;
+    use crate::source::{Item, News};
+
+    let mut app = super::tests::app();
+    let machine = app.stations[0].machine.name.clone();
+    let source = app.stations[0].feeds[1].source.name().to_owned();
+    let item = Item {
+        id: "one".into(),
+        project: "project".into(),
+        ..Item::default()
+    };
+    app.learn(0, 1, News::Items(vec![item]));
+    app.stations[0].load = Some(Load {
+        cpu: 99,
+        memory: 98,
+        disk: 94,
+        ..Load::default()
+    });
+    let render = |app: &App, id, height| {
+        let mut grid = Grid::new(120, height);
+        let mut hits = HitRegistry::new();
+        Painter {
+            app,
+            hits: &mut hits,
+        }
+        .paint(id, &mut grid.slice_mut(Rect::new(0, 0, 120, height)));
+        let mut text = String::new();
+        for row in 0..height {
+            for cell in grid.row(row) {
+                text.push_str(cell.symbol.as_str());
+            }
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert!(render(&app, LIST, 20).contains("cpu 99% mem 98% disk 94%"));
+    app.open(&Key {
+        machine,
+        source,
+        id: "one".into(),
+    });
+    assert!(!render(&app, STATUS, 1).contains('%'));
+    app.stations[0].load.as_mut().unwrap().disk = 95;
+    app.stations[0].machine.here = false;
+    app.hear(0, crate::monitor::About::Latency(Some(24)));
+    let status = render(&app, STATUS, 1);
+    assert!(status.contains("disk 95% ● 24ms"), "{status}");
+    assert_eq!(status.matches('%').count(), 1);
 }
 
 #[test]

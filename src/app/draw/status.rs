@@ -6,7 +6,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::text::{put_input, put_right, shorten};
-use super::{AGENT, BADGE, BAR, DIM, Painter, QUIET, TERMINAL, UNREAD, fg, measures};
+use super::{AGENT, BADGE, BAR, CRITICAL, DIM, Painter, QUIET, TERMINAL, UNREAD, fg, level};
 use crate::app::finder::Scope;
 use crate::app::keys::{Command, Job, Place as Works, label};
 use crate::app::overlay::{Ask, Overlay};
@@ -111,27 +111,45 @@ impl Painter<'_> {
             slice.put_str(col + 1, 0, &text, bar.fg(AGENT));
             return;
         }
-        // The load makes room for the hints first.
         let hints = self.hints();
-        let mut all = self.load();
-        all.extend(hints.iter().cloned());
-        for parts in [all, hints] {
-            if put_right(slice, col, &parts) {
+        let mut status = self.connection();
+        if !status.is_empty() {
+            let end = status.len();
+            status.extend(hints.iter().cloned());
+            if put_right(slice, col, &status) || put_right(slice, col, &status[..end]) {
                 return;
             }
         }
+        put_right(slice, col, &hints);
     }
 
-    /// How busy the machine is that the user looks at.
-    pub fn load(&self) -> Vec<(String, Style)> {
+    fn connection(&self) -> Vec<(String, Style)> {
         let app = self.app;
-        if app.finder.is_some() || app.screen == Screen::List && app.tab == Tab::Usage {
-            return Vec::new();
+        let mut parts = Vec::new();
+        if app.screen != Screen::Front || app.finder.is_some() {
+            return parts;
         }
-        let machine = app.target().map(|key| key.machine);
-        let station = machine.and_then(|name| app.station(&name));
-        let mut parts = measures(station.unwrap_or(&app.stations[0]), 0, 80);
-        parts.push(("   ".into(), Style::new()));
+        let Some(station) = app.target().and_then(|key| app.station(&key.machine)) else {
+            return parts;
+        };
+        if let Some(load) = station.load
+            && load.disk >= CRITICAL
+        {
+            parts.push(("disk ".into(), fg(DIM)));
+            parts.push((format!("{}%  ", load.disk), level(load.disk)));
+        }
+        if !station.machine.here {
+            if station.is_offline() {
+                parts.push(("offline  ".into(), fg(DIM)));
+            } else if station.load.is_none() {
+                parts.push(("connecting  ".into(), fg(DIM)));
+            } else {
+                parts.push(("● ".into(), fg(AGENT)));
+                if let Some(ms) = station.latency_ms {
+                    parts.push((format!("{ms}ms  "), fg(QUIET)));
+                }
+            }
+        }
         parts
     }
 

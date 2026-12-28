@@ -28,7 +28,11 @@ impl App {
                 past.retain(|sample| sample.at_ms + KEPT_MS >= end_ms);
             }
             About::Open(place) => self.open_place(machine, &place),
-            About::Lost => station.load = None,
+            About::Latency(ms) => station.latency_ms = ms,
+            About::Lost => {
+                station.load = None;
+                station.latency_ms = None;
+            }
         }
     }
 
