@@ -6,12 +6,21 @@ The app runs on the machine in front of you and draws there. The agents and
 the terminals run where their code is, and run on when you close the app or
 lose the connection. Open it again and everything is where you left it.
 
-After a reboot, the focused pane comes back first. Sleeping agents (`z`) stay
-in the list. Open one to resume its conversation. Browsing the list does not
-start them. A terminal that showed Smelt resumes that conversation in its
-pane. Other terminals open a fresh shell in the last known directory, without
-rerunning commands. Closing a pane in smelt-mux forgets it. If a program
-disappears without a known exit, its place stays open.
+Five keys are enough to begin:
+
+| Key     | What it does                            |
+| ------- | --------------------------------------- |
+| `a`     | Start an agent, in the list             |
+| `enter` | Open the selected agent                 |
+| `C-a j` | Back to the list                        |
+| `C-a f` | Find an agent, a project or a directory |
+| `C-a ?` | See all keys                            |
+
+`C-a` is `ctrl` and `a`, and then the next key. It works everywhere. Press it
+and wait, and you see what can follow. If you know tmux, you know most of them.
+
+This is my workflow. It works without configuration, and the options are few on
+purpose. If you want it different, fork it.
 
 ## Get started
 
@@ -39,14 +48,12 @@ smelt.settings.autoupgrade_channel = "unstable"
 needs. Remove it, or put `~/.cargo/bin` first. Check the other machines too, with
 `ssh dev 'command -v smelt'`.
 
-Name your other machines in `~/.config/smelt-mux/config.toml`, and run
-`smelt-mux`:
+Then run `smelt-mux`. If you have other machines, name them in
+`~/.config/smelt-mux/config.toml`:
 
 ```toml
 machines = ["dev", "gpu-box"]
 ```
-
-[`config.example.toml`](config.example.toml) shows the rest.
 
 ## Updates
 
@@ -87,15 +94,15 @@ auto_update = false
 
 ## Keys
 
-The keys are those of tmux, with `C-a` as the prefix. `C-a ?` shows all of
-them.
+These are the ones you need most. `C-a ?` shows all of them.
 
 | Key                         | What it does                             |
 | --------------------------- | ---------------------------------------- |
-| `C-a j` or `M-j`            | The list of agents, with a live preview  |
+| `C-a j`                     | The list of agents, with a live preview  |
 | `C-a s`, `C-a U`            | The projects, the usage                  |
 | `C-a f`                     | Find an agent, a project or a directory  |
-| `C-a i` or `M-n`            | The next agent that needs you            |
+| `C-a i`                     | The next agent that needs you            |
+| `C-a h`                     | The agents that ended, to go on with     |
 | `C-a a`, `C-a c`            | A new agent, a new terminal              |
 | `C-a %`, `C-a "`            | Split to the right, or below             |
 | `C-a 1` to `9`, `n` `p`     | Another window of the project            |
@@ -116,10 +123,16 @@ it. There is one for each machine. It is in no list and ends with the app. A
 fresh one replaces it when another terminal ends and after five minutes, so only
 a change of your config since then may be missing in it.
 
-What you close ends: the agent, or the terminal. It always asks first. `y` ends
-it whatever it does, and text you did not send is lost. Any other key does not.
-If an agent started others, `y` ends those too and `o` only that one. A smelt
-that has control off can only be closed in its own terminal.
+What you close ends: the agent, or the terminal. An agent can go on later, so it
+ends without a question, and `u` in the list brings it back. smelt-mux asks first
+if something would be lost, such as a terminal, the work of an agent, or text you
+did not send. `y` ends it anyway, and any other key does not. It also asks if an
+agent started others: `y` ends those too and `o` only that one. A smelt that has
+control off can only be closed in its own terminal.
+
+`C-a h` shows the agents that ended, the last one first. `enter` goes on with one
+where it was. Type to search their titles, and from three letters on also what
+was said in them. What another agent started shows only when you search for it.
 
 A window follows its agent. After `/clear` or `/resume` it shows the other
 session, and a session in which nothing was said ends.
@@ -139,9 +152,9 @@ In the list:
 | `a`, `A`                    | New agent in its checkout, or in the main |
 | `t`, `T`                    | The terminal of its checkout, or the main |
 | `y`, `Y`                    | Copy the path of its checkout, or of main |
-| `space space`, `R`          | Read or unread, mark all read             |
+| `space`, `R`                | Read or unread, mark all read             |
 | `s`, `w`                    | Stash it, park it until it is done        |
-| `dd`                        | End it, and its window                    |
+| `dd`                        | End it, and its window. `C-a h` has it    |
 | `u`, `C-r`                  | Undo, redo                                |
 | `J`, `K`                    | Move it and its window down or up         |
 | `h`, `l`                    | Fold what it started, or unfold it        |
@@ -215,6 +228,38 @@ answer in it, or when the agent that started it is gone.
 The parked and the stashed ones are at the end of the list. Their section opens
 when you move into it and closes when you leave. After the last one comes the
 first again, and a held `j` or `k` is fast.
+
+## After a reboot
+
+The focused pane comes back first. Sleeping agents (`z`) stay in the list. Open
+one to resume its conversation. Browsing the list does not start them. A terminal
+that showed smelt resumes that conversation in its pane. Other terminals open a
+fresh shell in the last known directory, without rerunning commands. Closing a
+pane in smelt-mux forgets it. If a program disappears without a known exit, its
+place stays open.
+
+## Your own keys and commands
+
+`~/.config/smelt-mux/config.toml` can add keys, and commands that run in the
+directory of what is selected:
+
+```toml
+[keys]                  # everywhere, in front of every program
+"<M-j>" = "agents"
+
+[list]                  # only in the list
+"x" = "stop"
+"dd" = false            # nothing
+
+[actions."gd"]
+cmd = "smelt diff"
+description = "review git changes"
+checkout = "main"       # in the main checkout, not in the linked worktree
+```
+
+Your key wins over a default that it clashes with. `<space>gs` takes `<space>`
+from read and unread, for example, so give that another key such as
+`<space><space>`. [`config.example.toml`](config.example.toml) shows the rest.
 
 ## From a shell
 

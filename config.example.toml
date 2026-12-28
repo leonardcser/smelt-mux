@@ -20,13 +20,18 @@ roots = ["~/dev", "~/.dotfiles"]
 depth = 6
 hidden = true
 
-# More keys for the commands that `?` shows. [keys] works everywhere, [list]
-# only in the list.
+# Your own keys. They win over the defaults they clash with. [keys] works
+# everywhere, in front of every program, and [list] only in the list. `false`
+# turns a default off.
 [keys]
 "<M-j>" = "agents"
+"<M-n>" = "next-call"
 
+# The commands below start with space, which is read and unread by default.
 [list]
+"<space><space>" = "toggle-read"
 "<C-enter>" = "park"
+# "dd" = false
 
 # Commands to run in the directory of what is selected.
 [actions."<space>gs"]
@@ -43,5 +48,6 @@ description = "search file contents"
 
 # The same in the main checkout, for an agent in a linked worktree.
 [actions."<space>gS"]
-cmd = 'cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && smelt diff'
+cmd = "smelt diff"
+checkout = "main"
 description = "review git changes in main"
