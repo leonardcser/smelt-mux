@@ -7,7 +7,7 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::text::shorten;
-use super::{AGENT, DIM, Painter, QUIET, RULE, fg};
+use super::{AGENT, DIM, Painter, QUIET, RULE, fg, light};
 use crate::app::App;
 use crate::app::keys::{Binding, Command, Job, Place as Works, label};
 use crate::app::overlay::Page;
@@ -31,6 +31,7 @@ impl Painter<'_> {
         );
         panel.rule_h(0, fg(RULE));
         put_lines(&mut panel, 1, rows, &lines, columns(&lines));
+        light::adapt(&mut panel);
     }
 
     /// How to begin, while there is nothing to show.
@@ -62,6 +63,7 @@ impl Painter<'_> {
         let text = format!("{prefix} works everywhere. Press it and wait to see what can follow.");
         let room = slice.width().saturating_sub(4);
         slice.put_str(2, lines.len() as u16 + 2, &shorten(&text, room), fg(DIM));
+        light::adapt(slice);
     }
 
     pub fn help(&self, slice: &mut GridSlice<'_>, page: Page) {

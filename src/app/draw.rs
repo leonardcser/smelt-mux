@@ -2,6 +2,7 @@
 
 mod charts;
 mod keys;
+mod light;
 mod list;
 mod machines;
 mod status;
@@ -11,6 +12,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
+use smelt_style::palette;
 use smelt_style::style::{Color, Style};
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
@@ -81,6 +83,14 @@ fn fg(color: Color) -> Style {
     Style::new().fg(color)
 }
 
+/// The style of what the app writes next to programs.
+fn beside(color: Color) -> Style {
+    match palette::terminal().is_light() {
+        true => light::on_light(fg(color)),
+        false => fg(color),
+    }
+}
+
 /// What became of a frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Frame {
@@ -139,8 +149,8 @@ pub fn draw<W: Write>(
     };
     let style = LayoutStyle {
         dividers: DividerStyles {
-            normal: fg(RULE),
-            active: fg(ACTIVE_RULE),
+            normal: beside(RULE),
+            active: beside(ACTIVE_RULE),
         },
         ..LayoutStyle::default()
     };
@@ -269,7 +279,7 @@ fn tile_rows(windows: &[Window], columns: usize, next: &mut u64) -> LayoutTree {
     };
     let half = units / 2;
     let (first, second) = windows.split_at(half * stride);
-    let rule = fg(ACTIVE_RULE);
+    let rule = beside(ACTIVE_RULE);
     let options = SplitOptions {
         size: SplitSize::ratio(half as u16, units as u16).unwrap_or_default(),
         styles: Some(DividerStyles {
@@ -359,6 +369,9 @@ impl Painter<'_> {
             }
             PaintId(id) => self.pane(slice, (id - PANES) as usize),
         }
+        if matches!(id, LIST | STATUS | PAGE) {
+            light::adapt(slice);
+        }
     }
 
     /// One of several to choose from, raised if it is the one that shows.
@@ -411,7 +424,7 @@ impl Painter<'_> {
             let row = if is_empty { row.min(1) } else { row };
             let text = shorten(&trouble, slice.width().saturating_sub(2));
             slice.fill_row(row, Style::new());
-            slice.put_str(1, row, &text, fg(QUIET));
+            slice.put_str(1, row, &text, beside(QUIET));
         }
     }
 
@@ -460,7 +473,7 @@ impl Painter<'_> {
             for y in (line.y..line.bottom()).filter(|y| rows.contains(y)) {
                 for x in (line.x..line.right()).filter(|x| columns.contains(x)) {
                     let mut cell = grid.slice_mut(Rect::new(x, y, 1, 1));
-                    cell.restyle(0, 0, fg(ACTIVE_RULE));
+                    cell.restyle(0, 0, beside(ACTIVE_RULE));
                 }
             }
         }
