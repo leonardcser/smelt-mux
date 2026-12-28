@@ -1,4 +1,4 @@
-//! Lets the agents of another machine message the ones here while the app runs.
+//! Keeps each granted service connected independently while the app runs.
 
 use std::time::{Duration, Instant};
 
@@ -13,9 +13,17 @@ const RETRY: Duration = Duration::from_secs(5);
 /// tells about.
 const SOON: Duration = Duration::from_secs(10);
 
-/// Shares the sessions of `here` with `other` for ever. Tells why it cannot.
-pub async fn keep(here: Machine, other: Machine, tell: impl Fn(String)) {
-    let cannot = |error: String| format!("{} cannot message this machine: {error}", other.name);
+pub enum Grant {
+    Messages,
+    ReadTerminals,
+}
+
+pub async fn keep(grant: Grant, here: Machine, other: Machine, tell: impl Fn(String)) {
+    let action = match grant {
+        Grant::Messages => "message this machine",
+        Grant::ReadTerminals => "read terminals here",
+    };
+    let cannot = |error: String| format!("{} cannot {action}: {error}", other.name);
     let name: GuestName = match here.name.parse() {
         Ok(name) => name,
         Err(error) => return tell(cannot(error)),
@@ -23,12 +31,16 @@ pub async fn keep(here: Machine, other: Machine, tell: impl Fn(String)) {
     let mut told = None;
     loop {
         let began = Instant::now();
-        let ended = share(here.host.clone(), &other.host, &name).await;
+        let ended = match grant {
+            Grant::Messages => share(here.host.clone(), &other.host, &name)
+                .await
+                .map_err(reason),
+            Grant::ReadTerminals => crate::terminal::share(&other, &name).await.map_err(reason),
+        };
         let mut pause = RETRY;
         if let Err(error) = ended
             && began.elapsed() < SOON
         {
-            let error = reason(error);
             pause = retry_after(&error, RETRY);
             if error != OFFLINE && told.as_ref() != Some(&error) {
                 tell(cannot(error.clone()));

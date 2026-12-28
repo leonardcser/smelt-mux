@@ -7,10 +7,11 @@
 mod ansi;
 mod foreground;
 mod holder;
+mod reads;
 
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read as _, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,6 +28,7 @@ use tokio::time::{sleep, timeout};
 use crate::{installed, places};
 
 pub use holder::run;
+pub use reads::{Read, accept, share};
 
 /// How long a terminal may take to start, or to answer.
 const READY: Duration = Duration::from_secs(5);
@@ -372,9 +374,12 @@ pub fn list() -> Result<Vec<Record>> {
     Ok(records)
 }
 
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn find(id: &str) -> Result<(Files, Record)> {
-    let known = |id: &str| id.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if !id.is_empty() && known(id) {
+    if valid_id(id) {
         let files = Files::of(id)?;
         if let Some(record) = files.read()? {
             return Ok((files, record));
@@ -454,7 +459,7 @@ pub async fn focus(id: String) -> Result<()> {
     crate::open::focus(id).await
 }
 
-pub async fn text(id: &str, screen: bool, ansi: bool) -> Result<String> {
+async fn text(id: &str, screen: bool, ansi: bool) -> Result<String> {
     let mut snapshot = timeout(READY, remote::snapshot(open(id).await?))
         .await
         .context("the terminal does not answer")??;

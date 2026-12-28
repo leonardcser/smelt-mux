@@ -16,6 +16,8 @@ pub struct Config {
     pub machines: Vec<String>,
     /// The ones whose agents may message the agents here while the app runs.
     pub messages_from: Vec<String>,
+    /// Machines allowed to list and read this machine's terminals while connected.
+    pub read_terminals_from: Vec<String>,
     /// The app updates smelt and smelt-mux on every machine.
     pub auto_update: bool,
     /// The key that starts the ones for windows and splits.
@@ -87,6 +89,7 @@ impl Default for Config {
         Self {
             machines: Vec::new(),
             messages_from: Vec::new(),
+            read_terminals_from: Vec::new(),
             auto_update: true,
             prefix: None,
             keys: BTreeMap::new(),
@@ -121,12 +124,16 @@ impl Config {
             text => text.with_context(|| path.display().to_string())?,
         };
         let config: Self = toml::from_str(&text).with_context(|| path.display().to_string())?;
-        let mut heard = config.messages_from.iter();
-        if let Some(name) = heard.find(|name| !config.machines.contains(name)) {
-            bail!(
-                "{}: messages_from has {name}, machines does not",
-                path.display()
-            );
+        for (setting, names) in [
+            ("messages_from", &config.messages_from),
+            ("read_terminals_from", &config.read_terminals_from),
+        ] {
+            if let Some(name) = names.iter().find(|name| !config.machines.contains(name)) {
+                bail!(
+                    "{}: {setting} has {name}, machines does not",
+                    path.display()
+                );
+            }
         }
         Ok(config)
     }

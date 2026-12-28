@@ -161,6 +161,87 @@ fn split_prompts(screen: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_the_allowed_machine_can_read_terminals() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let other = tempfile::tempdir_in("/tmp").unwrap();
+    let binary = env!("CARGO_BIN_EXE_smelt-mux");
+    let config = home.path().join("config/smelt-mux/config.toml");
+    std::fs::write(
+        config,
+        "auto_update = false\nmachines = ['trusted', 'other']\nread_terminals_from = ['trusted']\n",
+    )
+    .unwrap();
+    let name = sysinfo::System::host_name().unwrap();
+    let name = name.split('.').next().unwrap();
+    // Neither host supports watch. Only the trusted host should get a read channel.
+    let ssh = home.path().join("bin/ssh");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+  *' trusted '*accept*{name}*)
+    # The first connection drops. The app should reconnect on its own.
+    mkdir "$HOME/attempted" 2>/dev/null && exit 1
+    XDG_STATE_HOME='{}' exec '{}' terminal accept '{name}' ;;
+  *' other '*accept*) touch "$HOME/denied" ;;
+  *' other '*watch*) touch "$HOME/watched" ;;
+  *) exit 1 ;;
+esac
+"#,
+        other.path().display(),
+        binary
+    );
+    std::fs::write(&ssh, script).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = Command::new(binary)
+        .envs(home.env())
+        .args([
+            "terminal",
+            "start",
+            "--",
+            "/bin/sh",
+            "-c",
+            r"printf '\033[31mhello\033[0m'",
+        ])
+        .output()
+        .unwrap();
+    assert!(start.status.success());
+    let id = String::from_utf8(start.stdout).unwrap();
+    let id = id.trim();
+    let remote = |args: &[&str]| {
+        Command::new(binary)
+            .envs(home.env())
+            .env("XDG_STATE_HOME", other.path())
+            .arg("terminal")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let host = format!("@{name}");
+    let list = || remote(&["list", "--host", &host]);
+    assert!(!list().status.success());
+    let app = home.app(&[]);
+    let watched = home.path().join("watched");
+    timeout(WAIT, async {
+        while !watched.exists() || !list().status.success() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!home.path().join("denied").exists());
+    let records: serde_json::Value = serde_json::from_slice(&list().stdout).unwrap();
+    assert_eq!(records[0]["id"], id);
+    let target = format!("{host}/{id}");
+    let text = remote(&["text", &target, "--screen", "--ansi"]);
+    assert_eq!(text.stdout, b"\x1b[0;38;5;1mhello\x1b[0m\n");
+    assert!(!remote(&["stop", &target]).status.success());
+    app.quit().await;
+    assert!(!list().status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn terminals_run_on_with_their_place_while_the_app_is_gone() {
     let home = Home::new();
     let app = home.app(&["open", "."]);

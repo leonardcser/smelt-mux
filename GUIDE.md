@@ -270,6 +270,35 @@ program's exit code, or 128 plus the signal number.
 `smelt-mux terminal focus "$id"` asks connected apps to show the terminal.
 For another machine, put `ssh dev` before `smelt-mux`.
 
+### Reading terminals across machines
+
+From a machine with SSH access, use `smelt-mux terminal list --host dev`
+and `smelt-mux terminal text dev/ID --screen --ansi`.
+
+For the other direction, the machine running the app can give a trusted
+remote account read access in `~/.config/smelt-mux/config.toml`:
+
+```toml
+machines = ["dev"]
+read_terminals_from = ["dev"]
+```
+
+Restart the app after changing permissions. While it is connected, any
+process running as that account on `dev` can list and read **all** terminals
+on the app's machine, including arguments and scrollback that may contain
+secrets. From `dev`, use the short hostname of the app's machine with `@`:
+
+```sh
+smelt-mux terminal list --host @macbook
+smelt-mux terminal text @macbook/ID --ansi
+```
+
+Use a unique short hostname. If multiple apps share the same name, reads
+fail rather than picking one. Sharing uses a separate SSH channel and needs
+no SSH server on the app's machine. It grants no input, lifecycle or
+forwarding access. It is separate from agent messaging and does not expose
+native agent conversations.
+
 ## Usage
 
 `C-a U` adds up the tokens and the cost of every session on every machine, by

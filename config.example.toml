@@ -9,6 +9,10 @@ machines = ["dev"]
 # see which agents run here, and can do nothing else.
 # messages_from = ["dev"]
 
+# Let the remote account list and read all local terminals while connected,
+# including command arguments and scrollback. Only enable for trusted hosts.
+# read_terminals_from = ["dev"]
+
 # Update smelt and smelt-mux on every machine while smelt-mux runs.
 # auto_update = false
 

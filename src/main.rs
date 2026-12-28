@@ -7,6 +7,7 @@ mod drops;
 mod gpu;
 mod history;
 mod installed;
+mod listener;
 mod load;
 mod machine;
 mod monitor;
@@ -87,9 +88,14 @@ enum Terminal {
     /// Start one and print its ID
     Start(terminal::Start),
     /// List them as JSON
-    List,
+    List {
+        /// SSH machine or @name of a machine sharing its terminals
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Print what one shows, with its scrollback
     Text {
+        /// Terminal ID, host/ID or @name/ID
         id: String,
         /// Only the current screen, without scrollback
         #[arg(long)]
@@ -108,6 +114,8 @@ enum Terminal {
     Focus { id: String },
     /// End one
     Stop { id: String },
+    #[command(hide = true)]
+    Accept { name: smelt_control::GuestName },
     /// Start or find one as the first line of standard input asks, and talk to
     /// it from then on, for a program that shows it
     #[command(hide = true)]
@@ -183,10 +191,21 @@ async fn run(cli: Cli) -> Result<End> {
         }
         Some(Command::Terminal(terminal)) => match terminal {
             Terminal::Start(start) => println!("{}", terminal::start(start).await?),
-            Terminal::List => println!("{}", serde_json::to_string_pretty(&terminal::list()?)?),
-            Terminal::Text { id, screen, ansi } => {
-                println!("{}", terminal::text(&id, screen, ansi).await?)
+            Terminal::List { host } => {
+                println!("{}", terminal::Read::List.run(host.as_deref()).await?)
             }
+            Terminal::Text { id, screen, ansi } => {
+                let (host, id) = id
+                    .rsplit_once('/')
+                    .map_or((None, id.as_str()), |(host, id)| (Some(host), id));
+                let read = terminal::Read::Text {
+                    id: id.to_owned(),
+                    screen,
+                    ansi,
+                };
+                println!("{}", read.run(host).await?);
+            }
+            Terminal::Accept { name } => terminal::accept(&name).await?,
             Terminal::Focus { id } => terminal::focus(id).await?,
             Terminal::Send { id } => terminal::send(&id).await?,
             Terminal::Wait { id } => return Ok(End::Done(terminal::wait(&id, false).await?)),

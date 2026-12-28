@@ -210,6 +210,54 @@ fn a_ready_shell_is_a_terminal_only_once_asked_for() {
 }
 
 #[test]
+fn shared_reads_reject_ambiguous_names_and_keep_replies_with_their_clients() {
+    let state = tempfile::tempdir_in("/tmp").unwrap();
+    let state = state.path();
+    let connect = || {
+        let child = command(state)
+            .args(["terminal", "accept", "guest"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let path = state.join(format!("smelt-mux/reads/guest/{}.sock", child.id()));
+        wait_for(|| path.exists());
+        child
+    };
+    let mut first = connect();
+    let mut second = connect();
+    let ambiguous = run(state, &["list", "--host", "@guest"]);
+    assert!(!ambiguous.status.success());
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("multiple apps"));
+    assert!(second.wait().unwrap().success());
+
+    let read = |id: &str| {
+        command(state)
+            .args(["terminal", "text", id])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut requests = BufReader::new(first.stdout.take().unwrap()).lines();
+    let mut replies = first.stdin.take().unwrap();
+    let mut abandoned = read("@guest/a");
+    assert!(requests.next().unwrap().unwrap().contains(r#""id":"a""#));
+    let next = read("@guest/b");
+    abandoned.kill().unwrap();
+    abandoned.wait().unwrap();
+    replies.write_all(b"{\"Ok\":\"first\"}\n").unwrap();
+    assert!(requests.next().unwrap().unwrap().contains(r#""id":"b""#));
+    replies.write_all(b"{\"Ok\":\"second\"}\n").unwrap();
+    assert_eq!(printed(next.wait_with_output().unwrap()), "second");
+    let interrupted = read("@guest/c");
+    assert!(requests.next().unwrap().is_ok());
+    drop(replies);
+    assert!(first.wait().unwrap().success());
+    assert!(!interrupted.wait_with_output().unwrap().status.success());
+}
+
+#[test]
 fn a_directory_opens_in_the_app_that_watches_the_machine() {
     let state = tempfile::tempdir().unwrap();
     let open = |place: &str| {

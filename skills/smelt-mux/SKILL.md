@@ -47,7 +47,10 @@ smelt-mux terminal focus <id>
 smelt-mux terminal stop <id>
 ```
 
-On another machine, put `ssh <machine>` in front.
+For reads, use `smelt-mux terminal list --host dev` and `smelt-mux terminal text dev/<id>`.
+If a machine shares its terminals back over the app connection, use `@name`
+instead of `dev`. This only supports `list` and `text`. Other remote commands
+need SSH.
 
 - Omit `--screen` for scrollback and pipe through `tail`.
 - `send` sends stdin as is. `\r` presses Enter. Check what is running first.

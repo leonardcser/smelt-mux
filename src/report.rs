@@ -14,7 +14,7 @@ use tokio::time::sleep;
 use crate::history::{self, Sample};
 use crate::installed::{self, Installed};
 use crate::load::{Load, Meter};
-use crate::open::Listener;
+use crate::open;
 use crate::terminal::{self, Record};
 
 /// How often to look at the terminals.
@@ -98,10 +98,11 @@ pub async fn watch() -> Result<()> {
         load: meter.read(),
         terminals: terminal::list()?,
     };
-    let listener = Listener::new()?;
+    let listener = open::listen()?;
     let opened = async {
         loop {
-            print(&Line::Request(listener.next().await?))?;
+            let (request, _) = listener.next().await?;
+            print(&Line::Request(request))?;
         }
     };
     history::keep_recording()?;

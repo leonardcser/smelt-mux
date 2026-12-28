@@ -39,6 +39,7 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
     let (tell, mut told) = mpsc::unbounded_channel();
     let config = Config::load()?;
     let messages_from = config.messages_from.clone();
+    let read_terminals_from = config.read_terminals_from.clone();
     let auto_update = config.auto_update;
     let (mut store, saved) = Store::open()?;
     let mut app = App::new(config, saved, tell.clone())?;
@@ -102,11 +103,17 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
     }
     if let Some((here, others)) = app.stations.split_first() {
         for other in others {
-            if messages_from.contains(&other.machine.name) {
+            for (machines, grant) in [
+                (&messages_from, share::Grant::Messages),
+                (&read_terminals_from, share::Grant::ReadTerminals),
+            ] {
+                if !machines.contains(&other.machine.name) {
+                    continue;
+                }
                 let (here, other) = (here.machine.clone(), other.machine.clone());
                 let tell = tell.clone();
                 let tell = move |error| drop(tell.send(Msg::Say(error)));
-                tokio::spawn(share::keep(here, other, tell));
+                tokio::spawn(share::keep(grant, here, other, tell));
             }
         }
     }
