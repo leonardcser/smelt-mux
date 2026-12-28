@@ -14,7 +14,7 @@ impl App {
             .saved
             .spaces
             .iter()
-            .flat_map(|space| space.panes().map(move |pane| (pane, &space.project)))
+            .flat_map(|space| space.panes().map(move |pane| (pane, &space.project.name)))
             .filter(|(pane, _)| self.is_agent(&pane.key) && self.saved.agent(&pane.key).is_none());
         let agents = missing.map(|(pane, project)| {
             (
@@ -132,7 +132,7 @@ impl App {
         } else {
             let cwd = self.cwd(old).unwrap_or_default().to_owned();
             self.views.rename(old, new);
-            self.rename(old, new);
+            self.came(old, new);
             let known = self.items.get(new);
             let known = known.map(|item| (item.cwd.clone(), item.label()));
             let unnamed = self.feed(new).map_or("", |feed| feed.source.unnamed());
@@ -140,12 +140,9 @@ impl App {
             if let Some(pane) = self.pane_mut(new) {
                 (pane.cwd, pane.name) = (cwd.clone(), name.clone());
             }
-            if !self.items.contains_key(new) {
-                self.fresh.insert(new.clone());
-                self.expect(new, &cwd, Checkout::Selected, name);
-            }
+            self.expect(new, &cwd, Checkout::Selected, name);
             // It may be one of another project.
-            self.guessed.insert(new.clone());
+            self.lives.change(new, |life| life.guessed = true);
             self.correct_guess(new);
         }
         // Nobody misses a session in which nothing was said. The dialog that led

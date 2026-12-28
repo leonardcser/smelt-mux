@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -8,9 +9,13 @@ use smelt_term::{Rect, Surface};
 use tokio::sync::mpsc;
 
 use super::keys::Command;
-use super::space::Direction;
+use super::life::Life;
+use super::showing::{AWAY, REST};
+use super::space::{Direction, Pane, Project};
+use super::start::Spot;
 use super::state::Saved;
 use super::*;
+use crate::config::Checkout;
 use crate::source::{Events, Later, Plan, Size, State};
 
 const TERMINAL: usize = 0;
@@ -99,12 +104,12 @@ fn items(ids: &[&str]) -> News {
 }
 
 /// What a machine says that has the smelt `smelt`.
-fn machine_news(smelt: &str) -> News {
+fn machine_news(smelt: &str) -> About {
     let builds = Builds {
         smelt_mux: "1".into(),
         smelt: smelt.into(),
     };
-    News::Machine(Load::default(), "/home".into(), builds)
+    About::Now(Load::default(), "/home".into(), builds)
 }
 
 fn key(app: &App, feed: usize, id: &str) -> Key {
@@ -126,7 +131,7 @@ fn show(app: &App) -> String {
                 .join("+")
         });
         let windows: Vec<_> = windows.collect();
-        format!("{}[{}]", space.project, windows.join(" "))
+        format!("{}[{}]", space.project.name, windows.join(" "))
     };
     let spaces: Vec<_> = app.saved.spaces.iter().map(space).collect();
     spaces.join(" ")
@@ -145,10 +150,22 @@ fn list(app: &App) -> String {
     rows.collect::<Vec<_>>().join(" ")
 }
 
+fn reviving(app: &App) -> Vec<Key> {
+    app.lives.those(|life| life.comes() && !life.starts())
+}
+
 fn press(app: &mut App, keys: &str) {
     for key in keys.chars() {
         let key = KeyEvent::from(KeyCode::Char(key));
         app.input(&mut Surface::default(), Event::Key(key));
+    }
+}
+
+/// What the app asks.
+fn question(app: &App) -> Option<String> {
+    match &app.overlay {
+        Some(Overlay::Question(question)) => Some(question.text.clone()),
+        _ => None,
     }
 }
 
@@ -175,7 +192,7 @@ fn a_shell_keeps_its_place_across_shutdown_and_loss_of_connection() {
     assert_eq!(show(&app), "b[b1] a[a2]");
 
     let old = key(&app, TERMINAL, "a2");
-    app.reviving.insert(old.clone());
+    app.lives.revive(&old);
     app.learn(0, TERMINAL, items(&["b1", "a9"]));
     app.revived(&old, Ok("a9".into()));
     app.learn(0, TERMINAL, items(&["b1", "a9"]));
@@ -205,17 +222,17 @@ async fn sleeping_agents_are_listed_but_only_the_focused_one_restarts() {
     assert_eq!(app.target(), Some(two.clone()));
     app.learn(0, AGENT, News::Lost("offline".into()));
     app.settle();
-    assert!(app.reviving.is_empty());
+    assert!(reviving(&app).is_empty());
     app.learn(0, AGENT, items(&[]));
     app.settle();
-    assert_eq!(app.reviving, HashSet::from([two.clone()]));
+    assert_eq!(reviving(&app), std::slice::from_ref(&two));
     app.revived(&two, Err("unavailable".into()));
     app.settle();
-    assert!(app.reviving.is_empty());
+    assert!(reviving(&app).is_empty());
     assert!(app.trouble(&two).unwrap().contains("unavailable"));
     assert!(app.retry(&two));
     app.settle();
-    assert!(app.reviving.contains(&two));
+    assert!(app.lives.is_reviving(&two));
     app.learn(0, AGENT, items(&["a2"]));
     app.revived(&two, Err("already running".into()));
     assert!(app.trouble(&two).is_none());
@@ -223,11 +240,11 @@ async fn sleeping_agents_are_listed_but_only_the_focused_one_restarts() {
     app.select(&Row::Agent(three.clone()));
     app.moved = Instant::now() - REST;
     app.settle();
-    assert!(app.reviving.is_empty());
+    assert!(reviving(&app).is_empty());
     assert_eq!(app.agents().count(), 3);
     app.open_row();
     app.settle();
-    assert_eq!(app.reviving, HashSet::from([three]));
+    assert_eq!(reviving(&app), [three]);
     app.end(std::slice::from_ref(&one), true);
     assert!(reopen(&app).item(&one).is_none());
 }
@@ -241,14 +258,14 @@ async fn a_focused_agent_that_stops_waits_for_enter() {
     app.settle();
     app.learn(0, AGENT, items(&[]));
     app.settle();
-    assert!(app.reviving.is_empty());
+    assert!(reviving(&app).is_empty());
     assert_eq!(
         app.trouble(&agent).as_deref(),
         Some("sleeping - enter to resume")
     );
     app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
     app.settle();
-    assert!(app.reviving.contains(&agent));
+    assert!(app.lives.is_reviving(&agent));
 }
 
 #[test]
@@ -288,9 +305,9 @@ async fn a_terminal_restores_its_conversation_unless_it_is_still_running() {
         }
         assert_eq!(show(&app), "a[a8 a2]");
         assert_eq!(app.target(), Some(agent.clone()));
-        assert_eq!(app.reviving, HashSet::from([agent.clone()]));
+        assert_eq!(reviving(&app), std::slice::from_ref(&agent));
         assert_eq!(show(&live), "a[a8 a9]");
-        assert!(live.reviving.is_empty());
+        assert!(reviving(&live).is_empty());
         assert_eq!(live.subject(&live.target().unwrap()), &agent);
         // During shutdown either inventory can empty first.
         for feed in order {
@@ -309,7 +326,7 @@ fn new_one(id: &str) -> New {
 
 /// The one that shows and has no ID yet.
 fn starting(app: &App) -> Key {
-    app.starting.keys().next().unwrap().clone()
+    app.lives.those(Life::starts).remove(0)
 }
 
 #[tokio::test]
@@ -323,14 +340,21 @@ async fn what_starts_shows_at_once_and_gets_what_was_typed() {
     assert_eq!(show(&app), format!("b[b1] a[a1+{}]", new.id));
     app.stations[0].feeds[TERMINAL].link = Link::Up;
     app.settle();
-    assert!(app.reviving.is_empty());
+    assert!(reviving(&app).is_empty());
     press(&mut app, "ls");
     // Its source may be the first to tell of it.
     app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));
     app.open(&key(&app, TERMINAL, "b1"));
     app.started(&new, Ok((new_one("a2"), "/".into())));
     assert_eq!(show(&app), "a[a1+a2] b[b1]");
-    assert_eq!(app.typed[&key(&app, TERMINAL, "a2")].len(), 2);
+    assert_eq!(
+        app.lives
+            .get(&key(&app, TERMINAL, "a2"))
+            .unwrap()
+            .typed
+            .len(),
+        2
+    );
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
 }
 
@@ -352,19 +376,19 @@ async fn an_agent_shows_before_it_starts_and_stays_when_that_fails() {
     assert_eq!(trouble.as_deref(), Some("no room - enter tries again"));
     app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
     assert_eq!(app.trouble(&new), None);
-    assert!(app.starting.contains_key(&new));
+    assert!(app.lives.starts(&new));
 
     app.started(&new, Ok((new_one("a9"), "/a2".into())));
     app.learn(0, AGENT, items(&["a2", "a9"]));
     assert_eq!(show(&app), "a[a1 a2 a9]");
-    assert!(app.starting.is_empty() && app.views.get(&new).is_some());
+    assert!(!app.lives.is_busy() && app.views.get(&new).is_some());
 }
 
 #[tokio::test]
 async fn a_directory_opens_as_the_project_it_turns_out_to_be_in() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));
-    app.learn(0, TERMINAL, machine_news("1"));
+    app.hear(0, machine_news("1"));
     app.open_place(0, "/b1");
     let new = starting(&app);
     assert_eq!(show(&app), format!("a[a1] b1[{}]", new.id));
@@ -380,7 +404,7 @@ async fn a_directory_opens_as_the_project_it_turns_out_to_be_in() {
     let trouble = app.trouble(&failed);
     assert_eq!(trouble.as_deref(), Some("no room - enter tries again"));
     app.input(&mut Surface::default(), Event::Key(KeyCode::Enter.into()));
-    assert!(app.starting.contains_key(&failed));
+    assert!(app.lives.starts(&failed));
     app.drop_pane(&failed);
     assert_eq!(show(&app), "a[a1] b[b1]");
 }
@@ -432,7 +456,7 @@ async fn keys_of_the_list_work_on_what_the_finder_selects() {
     assert_eq!(list(&app), ">a1 stashed");
     press(&mut app, "dd");
     let closed = key(&app, AGENT, "b2");
-    assert!(app.stopping.contains_key(&closed));
+    assert!(app.lives.is_stopping(&closed));
     assert_eq!(
         app.finder.unwrap().selected().unwrap().place,
         Place::Past(closed)
@@ -449,7 +473,6 @@ async fn closing_asks_before_interrupting_work_but_not_for_idle_agents() {
     agents[0].state = State::Working;
     agents[2].locked = true;
     app.learn(0, AGENT, News::Items(agents));
-    let question = |app: &App| app.question.as_ref().map(|question| question.text.clone());
 
     press(&mut app, "ggdd");
     assert_eq!(question(&app).as_deref(), Some("close \"a2\"?"));
@@ -459,7 +482,7 @@ async fn closing_asks_before_interrupting_work_but_not_for_idle_agents() {
     press(&mut app, "ddy");
     assert_eq!(list(&app), ">a3 a4");
     press(&mut app, "dd");
-    assert!(app.question.is_none());
+    assert!(app.overlay.is_none());
     assert_eq!(list(&app), ">a4");
 
     // One that runs on is selected again, and says why.
@@ -467,10 +490,10 @@ async fn closing_asks_before_interrupting_work_but_not_for_idle_agents() {
     assert_eq!(list(&app), ">a3 a4");
     let expected = "\"a3\" did not close: offline";
     assert_eq!(app.message.as_deref(), Some(expected));
-    assert!(app.question.is_none());
+    assert!(app.overlay.is_none());
 
     press(&mut app, "Gdd");
-    assert!(app.question.is_none());
+    assert!(app.overlay.is_none());
     let expected = "\"a4\" can only be closed in its own terminal";
     assert_eq!(app.message.as_deref(), Some(expected));
     press(&mut app, "ggVGddy");
@@ -567,6 +590,16 @@ async fn a_terminal_and_the_agent_it_shows_are_one() {
     assert!(next.sleeping(&key(&next, AGENT, "a2")));
 }
 
+async fn wait_for(what: impl Fn() -> bool) {
+    let waits = async {
+        while !what() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), waits).await;
+    ended.expect("the program does nothing");
+}
+
 /// Shows a preview of `key` that then says that it shows the session `id`.
 async fn show_moving(app: &mut App, key: &Key, id: &str) {
     let command = smelt_pty::Command {
@@ -580,9 +613,7 @@ async fn show_moving(app: &mut App, key: &Key, id: &str) {
     let terminal = Terminal::spawn(command, |_| {});
     terminal.resize(80, 24);
     app.views.insert(key.clone(), terminal);
-    while app.views.get(key).unwrap().terminal().session().is_none() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    wait_for(|| app.views.get(key).unwrap().terminal().session().is_some()).await;
 }
 
 #[tokio::test]
@@ -634,7 +665,7 @@ fn a_directory_shows_what_is_open_there_and_waits_for_its_machine() {
     app.open(&key(&app, TERMINAL, "b1"));
     app.open_place(0, "/a1");
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
-    app.learn(0, TERMINAL, machine_news("1"));
+    app.hear(0, machine_news("1"));
     assert_eq!(app.target(), Some(key(&app, TERMINAL, "a1")));
     let elsewhere = format!("{}:/a2", app.stations[0].machine.name);
     app.open_place(0, &elsewhere);
@@ -790,30 +821,28 @@ fn the_tabs_stay_with_what_is_selected() {
         app.rows.get(app.cursor).cloned()
     };
     let agent = |app: &App, id| Some(Row::Agent(key(app, AGENT, id)));
-    let space = |app: &App, project: &str| {
-        let at = app.saved.spaces.iter().position(|it| it.project == project);
-        at.unwrap()
-    };
+    let window = |app: &App, feed, id| Some(Row::Window(key(app, feed, id)));
 
     app.command(&Command::Agents);
     assert_eq!(app.rows.get(app.cursor).cloned(), agent(&app, "b1"));
-    let b = space(&app, "b");
-    assert_eq!(tab(&mut app), Some(Row::Window(b, 0)));
+    assert_eq!(tab(&mut app), window(&app, AGENT, "b1"));
     assert_eq!(tab(&mut app), None);
     assert_eq!(tab(&mut app), agent(&app, "b1"));
 
     // One without a window leads to its project, and back to itself.
     press(&mut app, "ggj");
-    let a = space(&app, "a");
-    assert_eq!(tab(&mut app), Some(Row::Space(a)));
+    let project = Project {
+        machine: key(&app, AGENT, "a2").machine,
+        name: "a".into(),
+    };
+    assert_eq!(tab(&mut app), Some(Row::Space(project)));
     tab(&mut app);
     assert_eq!(tab(&mut app), agent(&app, "a2"));
 
     // A project without agents leads to the agent from before, and back.
     tab(&mut app);
     press(&mut app, "G");
-    let c = space(&app, "c");
-    let last = Some(Row::Window(c, 0));
+    let last = window(&app, TERMINAL, "c1");
     assert_eq!(app.rows.get(app.cursor).cloned(), last);
     tab(&mut app);
     assert_eq!(tab(&mut app), agent(&app, "a2"));
@@ -831,9 +860,7 @@ async fn show_ending(app: &mut App, key: &Key, code: i32) {
     let terminal = Terminal::spawn(command, |_| {});
     terminal.resize(80, 24);
     app.views.insert(key.clone(), terminal);
-    while app.views.ended().next().is_none() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    wait_for(|| app.views.ended().next().is_some()).await;
     app.settle();
 }
 
@@ -867,11 +894,11 @@ fn a_machine_with_another_build_is_told_until_it_has_the_same() {
     };
     let other = App::new(config, Saved::default(), tell).unwrap();
     app.stations.extend(other.stations.into_iter().skip(1));
-    app.learn(1, TERMINAL, machine_news("1"));
+    app.hear(1, machine_news("1"));
     assert_eq!(app.other_builds(), [""; 0]);
-    app.learn(0, TERMINAL, machine_news("2"));
+    app.hear(0, machine_news("2"));
     assert_eq!(app.other_builds(), ["box has smelt 1, here is 2"]);
-    app.learn(1, TERMINAL, machine_news("2"));
+    app.hear(1, machine_news("2"));
     assert_eq!(app.other_builds(), [""; 0]);
 }
 
@@ -1112,16 +1139,15 @@ async fn closing_a_split_window_says_how_much_ends() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1"]));
     app.open(&key(&app, TERMINAL, "a1"));
-    let text = |app: &App| app.question.as_ref().map(|question| question.text.clone());
     app.command(&Command::CloseWindow);
-    assert_eq!(text(&app).as_deref(), Some("close \"a1\"?"));
+    assert_eq!(question(&app).as_deref(), Some("close \"a1\"?"));
     press(&mut app, "n");
     app.command(&Command::Split(Direction::Right));
     app.command(&Command::CloseWindow);
-    assert_eq!(text(&app).as_deref(), Some("close 2 panes?"));
+    assert_eq!(question(&app).as_deref(), Some("close 2 panes?"));
     press(&mut app, "n");
     app.command(&Command::ClosePane);
-    assert_ne!(text(&app).as_deref(), Some("close 2 panes?"));
+    assert_ne!(question(&app).as_deref(), Some("close 2 panes?"));
 }
 
 #[tokio::test]
@@ -1130,8 +1156,10 @@ async fn an_agent_ends_with_those_it_started_or_alone() {
     app.learn(0, AGENT, started(&TEAM));
     app.show_list(Tab::Agents);
     press(&mut app, "zRggdd");
-    let question = app.question.as_ref().map(|question| &*question.text);
-    assert_eq!(question, Some("close \"a1\" and 5 sub-agents?"));
+    assert_eq!(
+        question(&app).as_deref(),
+        Some("close \"a1\" and 5 sub-agents?")
+    );
     press(&mut app, "n");
     assert_eq!(app.agents().count(), 7);
     press(&mut app, "ddo");
@@ -1195,7 +1223,7 @@ fn a_window_goes_to_the_project_that_its_agent_goes_to() {
 #[tokio::test]
 async fn the_finder_offers_each_place_once_and_before_its_agents() {
     let mut app = app();
-    app.learn(0, TERMINAL, machine_news("1"));
+    app.hear(0, machine_news("1"));
     let places = [
         "~/dev",
         "~/dev/web",
@@ -1248,10 +1276,7 @@ fn a_selected_window_stays_selected_when_projects_come_and_go() {
     app.learn(0, TERMINAL, items(&["b1", "c1"]));
     app.show_list(Tab::Projects);
     let window = key(&app, TERMINAL, "c1");
-    let is_it =
-        |row: &&Row| matches!(row, Row::Window(..)) && app.row_key(row).as_ref() == Some(&window);
-    let row = app.rows.iter().find(is_it).cloned().unwrap();
-    app.select(&row);
+    app.select(&Row::Window(window.clone()));
     app.learn(0, TERMINAL, items(&["a1", "b1", "c1"]));
     assert_eq!(app.target(), Some(window.clone()));
     app.learn(0, TERMINAL, items(&["c1"]));
@@ -1266,9 +1291,57 @@ fn a_new_version_waits_until_nobody_is_there_and_nothing_would_be_lost() {
     assert!(!app.can_restart(), "the user may be back soon");
     app.left_at = Instant::now() - AWAY;
     assert!(app.can_restart());
-    app.help = true;
+    app.overlay = Some(Overlay::Help);
     assert!(!app.can_restart());
-    app.help = false;
+    app.overlay = None;
     app.input(&mut Surface::default(), Event::FocusGained);
     assert!(!app.can_restart());
+}
+
+#[tokio::test]
+async fn nothing_is_typed_into_a_program_that_is_covered() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a2"]));
+    app.open(&key(&app, AGENT, "a2"));
+    app.command(&Command::Work(Job::NewAgent, Checkout::Selected));
+    let paste = |app: &mut App| {
+        app.input(&mut Surface::default(), Event::Paste("x".into()));
+        app.lives
+            .iter()
+            .map(|(_, life)| life.typed.len())
+            .sum::<usize>()
+    };
+    app.command(&Command::Help);
+    assert_eq!(paste(&mut app), 0);
+    press(&mut app, "q");
+    assert_eq!(paste(&mut app), 1);
+}
+
+#[tokio::test]
+async fn nothing_goes_on_with_a_terminal_closed_before_its_source_told_of_it() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1"]));
+    app.open(&key(&app, TERMINAL, "a1"));
+    app.command(&Command::NewWindow { at_end: true });
+    let new = starting(&app);
+    app.started(&new, Ok((new_one("a2"), "/".into())));
+    let new = key(&app, TERMINAL, "a2");
+    app.end(std::slice::from_ref(&new), true);
+    assert!(app.lives.is_busy());
+    app.stopped(&new, true, Ok(()));
+    assert!(!app.lives.is_busy());
+}
+
+#[tokio::test]
+async fn nothing_goes_on_with_a_shell_that_exits_before_its_source_told_of_it() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1"]));
+    app.open(&key(&app, TERMINAL, "a1"));
+    app.command(&Command::NewWindow { at_end: true });
+    let new = starting(&app);
+    app.started(&new, Ok((new_one("a2"), "/".into())));
+    let new = key(&app, TERMINAL, "a2");
+    show_ending(&mut app, &new, 0).await;
+    assert_eq!(show(&app), "a[a1]");
+    assert!(!app.lives.is_busy());
 }

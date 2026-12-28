@@ -1,9 +1,8 @@
 //! Asks before something ends that would lose anything.
 
-use super::rows::Row;
+use super::App;
+use super::overlay::Overlay;
 use super::space::Key;
-use super::{App, Screen};
-use crate::machine::OFFLINE;
 use crate::source::State;
 
 /// Covers the status line until it is answered. Any other key means no.
@@ -19,26 +18,27 @@ pub struct Answer {
     ends: Vec<Key>,
 }
 
+impl Question {
+    /// What the answer `key` ends, which is nothing for any other key.
+    pub fn ends(self, key: &str) -> Vec<Key> {
+        let mut answers = self.answers.into_iter();
+        let answer = answers.find(|answer| answer.key == key);
+        answer.map(|answer| answer.ends).unwrap_or_default()
+    }
+}
+
 impl App {
-    fn ask(&mut self, text: String, answers: &[(&'static str, &'static str, &[Key])]) {
+    pub fn ask(&mut self, text: String, answers: &[(&'static str, &'static str, &[Key])]) {
         let answers = answers.iter().map(|(key, text, ends)| Answer {
             key,
             text,
             ends: ends.to_vec(),
         });
         self.message = None;
-        self.question = Some(Question {
+        self.overlay = Some(Overlay::Question(Question {
             text,
             answers: answers.collect(),
-        });
-    }
-
-    pub fn answer_question(&mut self, key: &str) {
-        let answers = self.question.take().map(|question| question.answers);
-        let mut answers = answers.into_iter().flatten();
-        if let Some(answer) = answers.find(|answer| answer.key == key) {
-            self.end(&answer.ends, true);
-        }
+        }));
     }
 
     /// Ends agents and terminals with their panes, and all that they started.
@@ -78,7 +78,9 @@ impl App {
         let is_busy = self.item(key).is_some_and(|item| {
             item.background || item.state.is_under_way() || item.state == State::NeedsYou
         });
-        !self.is_agent(key) || self.home(key) != key || self.typed.contains_key(key) || is_busy
+        let life = self.lives.get(key);
+        let has_text = life.is_some_and(|life| !life.typed.is_empty());
+        !self.is_agent(key) || self.home(key) != key || has_text || is_busy
     }
 
     /// Whether it runs in a terminal elsewhere and lets nobody else end it.
@@ -89,32 +91,6 @@ impl App {
     pub fn out_of_hand(&self, key: &Key) -> String {
         let name = self.name(key);
         format!("\"{name}\" can only be closed in its own terminal")
-    }
-
-    /// One ended, or did not and says why. Unless it had to end `now`, that may be
-    /// since something would be lost.
-    pub fn stopped(&mut self, key: &Key, now: bool, result: Result<(), String>) {
-        let home = self.home(key).clone();
-        let Err(error) = result else {
-            self.drop_view(&home);
-            return;
-        };
-        // Unless the user went on with something else.
-        let was_at = self.closed.take_if(|(closed, _)| *closed == home);
-        let was_at = was_at.map(|(_, screen)| screen);
-        self.take_back(key, was_at == Some(Screen::Front));
-        self.refresh();
-        let row = Row::Agent(key.clone());
-        if was_at == Some(Screen::List) && self.stops().contains(&row) {
-            self.select(&row);
-        }
-        let name = self.name(key);
-        if !now && was_at.is_some() && error != OFFLINE {
-            let ends = std::slice::from_ref(key);
-            self.ask(format!("{error}, close \"{name}\"?"), &[("y", "yes", ends)]);
-        } else {
-            self.message = Some(format!("\"{name}\" did not close: {error}"));
-        }
     }
 
     pub fn name(&self, key: &Key) -> String {

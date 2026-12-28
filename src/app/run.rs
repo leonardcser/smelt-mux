@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep, timeout};
 
 use super::draw::{Frame, draw};
-use super::state::Saved;
+use super::store::Store;
 use super::{App, End, Msg, Screen, Tab};
 use crate::config::Config;
 use crate::installed::Installed;
@@ -40,7 +40,8 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
     let config = Config::load()?;
     let messages_from = config.messages_from.clone();
     let auto_update = config.auto_update;
-    let mut app = App::new(config, Saved::load()?, tell.clone())?;
+    let (mut store, saved) = Store::open()?;
+    let mut app = App::new(config, saved, tell.clone())?;
     if let Some(place) = place {
         app.open_place(0, &place);
     }
@@ -87,6 +88,11 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
                 source.watch(Box::new(tell)).await;
             });
         }
+        let (monitor, tell_about) = (station.monitor.clone(), tell.clone());
+        tokio::spawn(async move {
+            let tell = |about| drop(tell_about.send(Msg::About(at, about)));
+            monitor.watch(tell).await;
+        });
         tokio::spawn(add_up(at, station.machine.clone(), tell.clone()));
         if auto_update {
             let tell = tell.clone();
@@ -104,8 +110,16 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
             }
         }
     }
-    let result = show(&mut session, &mut app, &mut told, installed, away).await;
-    let saved = app.saved.save();
+    let result = show(
+        &mut session,
+        &mut app,
+        &mut store,
+        &mut told,
+        installed,
+        away,
+    )
+    .await;
+    let saved = store.sync(&mut app.saved);
     drop(session);
     saved?;
     result
@@ -114,6 +128,7 @@ pub async fn run(place: Option<String>, away: Option<Screen>) -> Result<End> {
 async fn show<W: Write>(
     session: &mut TerminalSession<W>,
     app: &mut App,
+    store: &mut Store,
     told: &mut UnboundedReceiver<Msg>,
     mut installed: Installed,
     away: Option<Screen>,
@@ -169,9 +184,7 @@ async fn show<W: Write>(
         for text in std::mem::take(&mut app.copied) {
             execute!(session.writer(), CopyToClipboard::to_clipboard_from(text))?;
         }
-        if std::mem::take(&mut app.unsaved) {
-            app.saved.save()?;
-        }
+        app.save(store);
         if app.quit {
             return Ok(End::Done);
         }
@@ -182,6 +195,7 @@ fn handle(app: &mut App, surface: &mut Surface, message: Msg) -> Result<()> {
     match message {
         Msg::Input(event) => app.input(surface, event),
         Msg::InputEnded(error) => return Err(error.into()),
+        Msg::About(machine, about) => app.hear(machine, about),
         Msg::News {
             machine,
             feed,
@@ -252,12 +266,28 @@ async fn add_up(at: usize, machine: Machine, tell: UnboundedSender<Msg>) {
 }
 
 impl App {
+    /// What cannot be saved now is tried again.
+    fn save(&mut self, store: &mut Store) {
+        if !std::mem::take(&mut self.unsaved) {
+            return;
+        }
+        match store.sync(&mut self.saved) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.find_starters();
+                self.refresh();
+            }
+            Err(error) => {
+                self.message = Some(format!("cannot save: {error:#}"));
+                self.unsaved = true;
+            }
+        }
+    }
+
     fn view_event(&mut self, event: smelt_pty::Event) {
         if let smelt_pty::Event::Copy(text) = event {
             self.copied.push(text);
         }
-        // One that failed stays, so its user can read why.
-        let ended = |popup: &super::Popup| popup.terminal.exit() == Some(smelt_pty::Exit::Code(0));
-        self.popup.take_if(|popup| ended(popup));
+        self.close_ended_popup();
     }
 }

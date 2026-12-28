@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use smelt_term::layout::{Axis, SplitSize};
 use smelt_term::{LayoutTree, PaintId, Split, SplitOptions};
 
+use crate::source::Item;
+
 /// An agent or a terminal, wherever it runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
@@ -13,11 +15,33 @@ pub struct Key {
     pub id: String,
 }
 
+/// A project on a machine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Project {
+    pub machine: String,
+    #[serde(rename = "project")]
+    pub name: String,
+}
+
+impl Project {
+    /// The one that an agent or a terminal works in.
+    pub fn of(key: &Key, item: &Item) -> Self {
+        Self {
+            machine: key.machine.clone(),
+            name: item.project.clone(),
+        }
+    }
+
+    pub fn has(&self, key: &Key, item: &Item) -> bool {
+        self.machine == key.machine && self.name == item.project
+    }
+}
+
 /// A project on a machine, and the windows that are open for it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Space {
-    pub machine: String,
-    pub project: String,
+    #[serde(flatten)]
+    pub project: Project,
     /// Where new windows start.
     pub dir: String,
     #[serde(default)]
@@ -86,18 +110,13 @@ impl Direction {
 }
 
 impl Space {
-    pub fn new(machine: &str, project: &str, dir: &str) -> Self {
+    pub fn new(project: Project, dir: &str) -> Self {
         Self {
-            machine: machine.to_owned(),
-            project: project.to_owned(),
+            project,
             dir: dir.to_owned(),
             windows: Vec::new(),
             active: 0,
         }
-    }
-
-    pub fn is(&self, machine: &str, project: &str) -> bool {
-        self.machine == machine && self.project == project
     }
 
     pub fn window(&self) -> Option<&Window> {
@@ -506,6 +525,14 @@ impl From<Node> for Saved {
 mod tests {
     use super::*;
 
+    fn space() -> Space {
+        let project = Project {
+            machine: "m".into(),
+            name: "p".into(),
+        };
+        Space::new(project, "/")
+    }
+
     fn key(id: &str) -> Key {
         Key {
             machine: "m".into(),
@@ -543,7 +570,7 @@ mod tests {
 
     #[test]
     fn windows_open_close_and_move_like_in_tmux() {
-        let mut space = Space::new("m", "p", "/");
+        let mut space = space();
         for id in ["a", "b", "c"] {
             let index = space.add(pane(id), true);
             space.select(index);
@@ -571,7 +598,7 @@ mod tests {
 
     #[test]
     fn the_last_window_is_known_whatever_moves_or_closes() {
-        let mut space = Space::new("m", "p", "/");
+        let mut space = space();
         for id in ["a", "b", "c", "d"] {
             space.add(pane(id), true);
         }
@@ -599,7 +626,7 @@ mod tests {
 
     #[test]
     fn panes_split_swap_and_leave() {
-        let mut space = Space::new("m", "p", "/");
+        let mut space = space();
         space.add(pane("a"), true);
         let window = space.window_mut().unwrap();
         window.split(Axis::Horizontal, pane("b"));
@@ -621,7 +648,7 @@ mod tests {
 
     #[test]
     fn panes_are_arranged_around_the_others() {
-        let mut space = Space::new("m", "p", "/");
+        let mut space = space();
         for id in ["a", "b", "c", "d"] {
             space.add(pane(id), true);
         }
@@ -634,7 +661,7 @@ mod tests {
 
     #[test]
     fn a_window_is_saved_with_its_splits() {
-        let mut space = Space::new("m", "p", "/");
+        let mut space = space();
         space.add(pane("a"), true);
         let window = space.window_mut().unwrap();
         window.split(Axis::Horizontal, pane("b"));

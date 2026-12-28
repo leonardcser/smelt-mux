@@ -1,10 +1,11 @@
-//! Starts agents and terminals. One shows from the first moment, under a key of
+//! Starts agents and terminals, and brings them back. One shows from the first moment, under a key of
 //! its own until its source knows it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::space::{Direction, Key, Pane, Space};
+use super::life::Life;
+use super::space::{Direction, Key, Pane, Project, Space};
 use super::state::now_ms;
 use super::{App, Msg};
 use crate::config::Checkout;
@@ -32,7 +33,7 @@ pub struct Beginning {
 pub enum Spot {
     Beside(Key, Direction),
     Window {
-        project: String,
+        project: Project,
         at_end: bool,
     },
     /// In a window of the project it is in.
@@ -93,10 +94,9 @@ impl App {
         let (source, there) = (Arc::clone(&feed.source), station.machine.clone());
         let name = source.unnamed().to_owned();
         let (tell, events) = (self.tell.clone(), Box::new(self.events()));
-        self.starting.insert(key.clone(), beginning.clone());
         self.expect(key, &beginning.cwd, beginning.checkout, name);
+        let known = beginning.clone();
         let named = key.clone();
-        let key = key.clone();
         let Beginning {
             cwd,
             checkout,
@@ -113,10 +113,10 @@ impl App {
                     Ok((source.start(planned, &cwd, size, events).await?, cwd))
                 };
                 let result = start.await;
-                let _ = tell.send(Msg::Started(key, result));
+                let _ = tell.send(Msg::Started(named, result));
             });
         };
-        self.launches.insert(named, Box::new(launch));
+        self.lives.begin(key, known, Box::new(launch));
     }
 
     /// Puts an agent that comes in the list, like its source will tell of it.
@@ -127,7 +127,7 @@ impl App {
         let mut spaces = self.saved.spaces.iter();
         let space = spaces.find(|space| space.position(key).is_some());
         let project = match space {
-            Some(space) => space.project.clone(),
+            Some(space) => space.project.name.clone(),
             None => self.guess_project(&key.machine, cwd),
         };
         let there = self
@@ -153,22 +153,21 @@ impl App {
             unused: true,
             ..Item::default()
         };
-        self.expected.insert(key.clone(), item);
+        self.lives.change(key, |life| life.expected = Some(item));
     }
 
     /// How long it takes already to start one that shows nothing until then.
     pub fn starts_for(&self, key: &Key) -> Option<Duration> {
-        let beginning = self.starting.get(key)?;
+        let beginning = self.lives.get(key)?.beginning()?;
         let shows = self.views.get(key).is_some();
         (!shows).then(|| beginning.since.elapsed())
     }
 
     /// Starts again what failed to. False when nothing did.
     pub fn begin_again(&mut self, key: &Key) -> bool {
-        let Some(beginning) = self.unstarted.remove(key) else {
+        let Some(beginning) = self.lives.unstarted(key).cloned() else {
             return false;
         };
-        self.failed.remove(key);
         let since = Instant::now();
         self.begin(key, Beginning { since, ..beginning });
         true
@@ -176,10 +175,10 @@ impl App {
 
     /// Starts what has a place now, in its size if it is in view.
     pub fn launch(&mut self, shown: &[(Key, Size)]) {
-        for (key, launch) in self.launches.drain() {
-            let size = shown.iter().find(|(shown, _)| *shown == key);
-            launch(size.map(|(_, size)| *size));
-        }
+        self.lives.launch(|key| {
+            let size = shown.iter().find(|(shown, _)| shown == key);
+            size.map(|(_, size)| *size)
+        });
     }
 
     fn place_new(&mut self, key: &Key, cwd: &str, name: String, spot: Spot) {
@@ -207,10 +206,13 @@ impl App {
             Spot::Own => (None, true),
         };
         let project = project.unwrap_or_else(|| {
-            self.guessed.insert(key.clone());
-            self.guess_project(&key.machine, cwd)
+            self.lives.change(key, |life| life.guessed = true);
+            Project {
+                machine: key.machine.clone(),
+                name: self.guess_project(&key.machine, cwd),
+            }
         });
-        self.place(&project, pane, at_end);
+        self.place(project, pane, at_end);
     }
 
     /// The project that a directory is most likely in.
@@ -222,10 +224,10 @@ impl App {
         }
         let is_there = |space: &&Space| {
             let has_pane = space.panes().any(|pane| pane.cwd == cwd);
-            space.machine == machine && (space.dir == cwd || has_pane)
+            space.project.machine == machine && (space.dir == cwd || has_pane)
         };
         if let Some(space) = self.saved.spaces.iter().find(is_there) {
-            return space.project.clone();
+            return space.project.name.clone();
         }
         let name = cwd.trim_end_matches('/').rsplit('/').next();
         name.unwrap_or_default().to_owned()
@@ -233,29 +235,19 @@ impl App {
 
     /// It has an ID and a directory now, or failed to start.
     pub fn started(&mut self, key: &Key, result: Result<(New, String), String>) {
-        let beginning = self.starting.remove(key);
-        if result.is_err() {
-            self.expected.remove(key);
-        }
         let is_open = self.panes().any(|pane| pane.key == *key);
         match result {
             // What was typed there is worth another try.
-            Err(error) if is_open => {
-                self.failed.insert(key.clone(), error);
-                self.unstarted.extend(beginning.map(|it| (key.clone(), it)));
-            }
+            Err(error) if is_open => self.lives.not_started(key, error),
             Err(error) => {
-                self.stopping.remove(key);
+                self.lives.did_not_come(key);
                 self.drop_view(key);
                 self.message = Some(format!("{}: {error}", key.machine));
             }
             Ok((New { id, terminal }, cwd)) => {
                 let new = Key { id, ..key.clone() };
-                if !self.items.contains_key(&new) {
-                    self.fresh.insert(new.clone());
-                }
+                self.came(key, &new);
                 if is_open {
-                    self.rename(key, &new);
                     if let Some(terminal) = terminal {
                         self.views.insert(new.clone(), terminal);
                     }
@@ -265,23 +257,78 @@ impl App {
                     self.correct_guess(&new);
                 } else {
                     // Its pane was closed, which ends it.
-                    self.rename(key, &new);
                     self.stop(&new, true);
                 }
             }
         }
-        for at in 0..self.stations.len() {
-            for feed in 0..self.stations[at].feeds.len() {
-                self.adopt(at, feed);
+        self.adopt();
+        self.refresh();
+    }
+
+    pub fn revive(&mut self, key: &Key, cwd: String) {
+        let Some(feed) = self.feed(key) else { return };
+        let (source, tell, key) = (Arc::clone(&feed.source), self.tell.clone(), key.clone());
+        self.lives.revive(&key);
+        tokio::spawn(async move {
+            let result = source.revive(&key.id, &cwd).await;
+            let _ = tell.send(Msg::Revived(key, result));
+        });
+    }
+
+    pub fn revived(&mut self, key: &Key, result: Result<String, String>) {
+        // A concurrent resume may have won before our reply arrived.
+        let has_won = self.items.contains_key(key) && self.is_agent(key);
+        match result {
+            Err(error) if !has_won => {
+                self.lives.did_not_come(key);
+                if self.window_of(key).is_some() || self.saved.agent(key).is_some() {
+                    self.lives.change(key, |life| life.failed = Some(error));
+                } else {
+                    self.message = Some(format!("{}: {error}", key.machine));
+                }
+            }
+            result => {
+                let id = result.unwrap_or_else(|_| key.id.clone());
+                let new = Key { id, ..key.clone() };
+                if new != *key {
+                    self.saved.forget(key);
+                }
+                self.came(key, &new);
+                self.views.remove(key);
+                // The user ended it before it was back.
+                if self.ends(&new) {
+                    self.stop(&new, true);
+                }
             }
         }
+        self.adopt();
         self.refresh();
+    }
+
+    /// What was to run as `old` runs as `new`, which shows wherever that was.
+    pub fn came(&mut self, old: &Key, new: &Key) {
+        self.lives.settle(old);
+        self.rename(old, new);
+        if !self.items.contains_key(new) {
+            self.lives.runs(new);
+        }
+    }
+
+    pub fn sleeping(&self, key: &Key) -> bool {
+        !self.items.contains_key(key)
+            && self.lives.get(key).is_none_or(Life::is_asleep)
+            && (self.saved.agent(key).is_some() || self.window_of(key).is_some())
     }
 
     /// Moves one to its project once that is known, if it is another one than
     /// it seemed.
     pub fn correct_guess(&mut self, key: &Key) {
-        if self.items.contains_key(key) && self.guessed.remove(key) {
+        let is_told = self.items.contains_key(key);
+        if is_told
+            && self
+                .lives
+                .change(key, |life| std::mem::take(&mut life.guessed))
+        {
             self.move_to_project(key);
         }
     }
@@ -298,7 +345,7 @@ impl App {
             return;
         };
         let space = &mut self.saved.spaces[at];
-        if space.is(&home.machine, &item.project) {
+        if space.project.has(&home, &item) {
             return;
         }
         let is_focus = space.window().is_some_and(|window| window.focus == home);
@@ -310,7 +357,7 @@ impl App {
         }
         let in_front = is_focus && at + 1 == self.saved.spaces.len();
         self.saved.spaces.retain(|space| !space.windows.is_empty());
-        let at = self.place(&item.project, window, true);
+        let at = self.place(Project::of(&home, &item), window, true);
         if in_front {
             let mut space = self.saved.spaces.remove(at);
             if let Some(window) = space.position(&home) {

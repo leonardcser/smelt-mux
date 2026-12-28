@@ -4,7 +4,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use smelt_control::{Host, Program};
-use tokio::process::Command;
+use tokio::io::AsyncReadExt;
+use tokio::process::{ChildStderr, Command};
 
 use crate::installed;
 
@@ -100,6 +101,15 @@ pub fn last_words(printed: &str) -> Option<String> {
     // A login shell may print something first.
     let error = printed.trim().lines().last()?;
     Some(reason(error.trim_start_matches("Error: ")))
+}
+
+/// Why a program ended, as it says itself.
+pub async fn last_line(errors: Option<ChildStderr>) -> String {
+    let mut printed = String::new();
+    if let Some(errors) = errors {
+        let _ = errors.take(4096).read_to_string(&mut printed).await;
+    }
+    last_words(&printed).unwrap_or_else(|| "the connection ended".into())
 }
 
 /// What to say about `error`, which is [`OFFLINE`] if the machine did not

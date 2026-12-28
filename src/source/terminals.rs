@@ -7,18 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use smelt_pty::Terminal;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
-use tokio::time::sleep;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::watch;
 
 use super::ready::{Ready, Waits};
 use super::{Events, Item, Kind, Later, New, News, Size, Source, State};
-use crate::machine::{Machine, last_words, retry_after};
-use crate::report::Line;
+use crate::machine::{Machine, last_line};
+use crate::monitor::Inventory;
 use crate::terminal::{Answer, Ask, Record};
-
-/// How long to wait before asking a machine again that did not answer.
-const RETRY: Duration = Duration::from_secs(5);
 
 /// How old a warm shell may get, as it does not know what changed in the config
 /// of the user since.
@@ -29,6 +26,7 @@ const SHELL: &str = "shell";
 
 pub struct Terminals {
     machine: Machine,
+    told: watch::Receiver<Inventory>,
     helpers: Helpers,
 }
 
@@ -47,12 +45,26 @@ impl Source for Terminals {
 
     fn watch(&self, tell: Box<dyn Fn(News) + Send + Sync>) -> Later<'_, ()> {
         Box::pin(async move {
-            loop {
-                let error = self.follow(&tell).await;
-                self.helpers.dismiss();
-                let pause = retry_after(&error, RETRY);
-                tell(News::Lost(error));
-                sleep(pause).await;
+            let mut told = self.told.clone();
+            let mut known = HashSet::new();
+            while told.changed().await.is_ok() {
+                let inventory = told.borrow_and_update().clone();
+                match inventory {
+                    Some(Ok(terminals)) => {
+                        let ids = terminals.iter().map(|it| it.id.clone());
+                        let before = std::mem::replace(&mut known, ids.collect());
+                        if !before.is_subset(&known) {
+                            // One that ended may have left its history for the next.
+                            self.helpers.warm.dismiss();
+                        }
+                        tell(News::Items(terminals.into_iter().map(item).collect()));
+                    }
+                    Some(Err(error)) => {
+                        self.helpers.dismiss();
+                        tell(News::Lost(error));
+                    }
+                    None => {}
+                }
             }
         })
     }
@@ -77,6 +89,7 @@ impl Source for Terminals {
     }
 
     fn prepare(&self, size: Size, cwd: Option<&str>, _: Events) {
+        self.helpers.prepare();
         if let Some(cwd) = cwd {
             self.helpers.warm_up(cwd, size);
         }
@@ -110,54 +123,18 @@ impl Source for Terminals {
 }
 
 impl Terminals {
-    pub fn new(machine: Machine) -> Self {
+    /// `told` hears of them.
+    pub fn new(machine: Machine, told: watch::Receiver<Inventory>) -> Self {
         let helpers = Helpers {
             machine: machine.clone(),
             spare: Arc::new(Ready::new(Duration::MAX)),
             warm: Arc::new(Ready::new(FRESH)),
         };
-        Self { machine, helpers }
-    }
-
-    /// Tells what the machine reports until it stops, and returns why it did.
-    async fn follow(&self, tell: &(dyn Fn(News) + Send + Sync)) -> String {
-        let mut command = match self.machine.command(&["watch"]) {
-            Ok(command) => command,
-            Err(error) => return error,
-        };
-        let child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
-        let mut child = match child {
-            Ok(child) => child,
-            Err(error) => return error.to_string(),
-        };
-        let mut known = HashSet::new();
-        let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            // A login shell may print something first.
-            match serde_json::from_str(&line) {
-                Ok(Line::Report(report)) => {
-                    self.helpers.prepare();
-                    tell(News::Machine(report.load, report.home, report.builds));
-                    let ids = report.terminals.iter().map(|it| it.id.clone());
-                    let before = std::mem::replace(&mut known, ids.collect());
-                    if !before.is_subset(&known) {
-                        // One that ended may have left its history for the next.
-                        self.helpers.warm.dismiss();
-                    }
-                    let terminals = report.terminals.into_iter();
-                    tell(News::Items(terminals.map(item).collect()));
-                }
-                Ok(Line::Past(samples)) => tell(News::Past(samples)),
-                Ok(Line::Open(place)) => tell(News::Open(place)),
-                Err(_) => {}
-            }
+        Self {
+            machine,
+            told,
+            helpers,
         }
-        last_line(child.stderr.take()).await
     }
 }
 
@@ -291,15 +268,6 @@ impl Helper {
     async fn last_words(&mut self) -> String {
         last_line(self.child.stderr.take()).await
     }
-}
-
-/// Why a program ended, as it says itself.
-async fn last_line(errors: Option<ChildStderr>) -> String {
-    let mut printed = String::new();
-    if let Some(errors) = errors {
-        let _ = errors.take(4096).read_to_string(&mut printed).await;
-    }
-    last_words(&printed).unwrap_or_else(|| "the connection ended".into())
 }
 
 fn item(record: Record) -> Item {

@@ -8,7 +8,8 @@ use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
 use super::charts::put_bar;
-use super::{AGENT, DIM, Painter, QUIET, RULE, fg, level, load, put_all, rgb, shorten};
+use super::text::{put_all, shorten};
+use super::{AGENT, DIM, Painter, QUIET, RULE, fg, level, load, rgb};
 use crate::app::state::now_ms;
 use crate::app::usage::Span;
 use crate::app::{Hit, Station};

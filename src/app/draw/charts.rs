@@ -6,7 +6,8 @@ use smelt_term::display_width;
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
 
-use super::{AGENT, COST, DIM, Painter, QUIET, RULE, fg, rgb, shorten};
+use super::text::shorten;
+use super::{AGENT, COST, DIM, Painter, QUIET, RULE, fg, rgb};
 use crate::app::Hit;
 use crate::app::usage::{Measure, Part, Period, date, input, price, short, tokens};
 
@@ -276,18 +277,14 @@ mod tests {
                 load,
                 peak: None,
             });
+            let machine = Machine {
+                name: name.into(),
+                ..here.clone()
+            };
             app.stations.push(Station {
-                machine: Machine {
-                    name: name.into(),
-                    ..here.clone()
-                },
-                color: None,
                 load: Some(load),
                 past: samples.collect(),
-                feeds: Vec::new(),
-                builds: None,
-                home: String::new(),
-                places: Vec::new(),
+                ..Station::new(machine, None)
             });
             let rows = (0..20u64).map(|model| UsageGroup {
                 start_ms: Some(now_ms() - HOUR_MS),

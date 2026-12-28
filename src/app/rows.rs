@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::space::{Key, Space};
+use super::space::{Key, Project, Space};
 use super::state::Status;
 use crate::source::Item;
 
@@ -61,21 +61,21 @@ impl Section {
 pub enum Row {
     /// Heads the agents of a project.
     Group {
-        machine: String,
-        project: String,
+        project: Project,
         branch: String,
     },
     Agent(Key),
     Section(Section, usize),
     Blank,
-    /// An open project, by its place in what the app remembers.
-    Space(usize),
-    Window(usize, usize),
+    /// An open project.
+    Space(Project),
+    /// A window, by the pane that had the focus when the list was made.
+    Window(Key),
 }
 
 impl Row {
     pub fn is_selectable(&self) -> bool {
-        matches!(self, Self::Agent(_) | Self::Space(_) | Self::Window(..))
+        matches!(self, Self::Agent(_) | Self::Space(_) | Self::Window(_))
     }
 
     pub fn agent(&self) -> Option<&Key> {
@@ -173,8 +173,10 @@ fn groups<R: Ord>(
                 && entry.item.worktree.is_empty()
         });
         rows.push(Row::Group {
-            machine: machine.to_owned(),
-            project: project.to_owned(),
+            project: Project {
+                machine: machine.to_owned(),
+                name: project.to_owned(),
+            },
             branch: main.map_or_else(String::new, |entry| entry.item.branch.clone()),
         });
         for top in tops {
@@ -201,15 +203,17 @@ fn hang<R>(
 
 /// The open projects with their windows, in the order of `machines`.
 pub fn spaces(spaces: &[Space], machines: &[&str]) -> Vec<Row> {
-    let mut order: Vec<usize> = (0..spaces.len()).collect();
-    order.sort_by_key(|&at| {
-        let space = &spaces[at];
-        let machine = machines.iter().position(|name| *name == space.machine);
-        (machine, &space.project)
+    let mut spaces: Vec<_> = spaces.iter().collect();
+    spaces.sort_by_key(|space| {
+        let machine = machines
+            .iter()
+            .position(|name| *name == space.project.machine);
+        (machine, &space.project.name)
     });
-    let rows = order.into_iter().flat_map(|at| {
-        let windows = 0..spaces[at].windows.len();
-        std::iter::once(Row::Space(at)).chain(windows.map(move |window| Row::Window(at, window)))
+    let rows = spaces.into_iter().flat_map(|space| {
+        let windows = space.windows.iter();
+        let windows = windows.map(|window| Row::Window(window.focus.clone()));
+        std::iter::once(Row::Space(space.project.clone())).chain(windows)
     });
     rows.collect()
 }
@@ -261,11 +265,9 @@ mod tests {
                 |_| is_open,
             );
             let rows = rows.into_iter().map(|row| match row {
-                Row::Group {
-                    machine,
-                    project,
-                    branch,
-                } => format!("{machine}:{project} {branch}"),
+                Row::Group { project, branch } => {
+                    format!("{}:{} {branch}", project.machine, project.name)
+                }
                 Row::Agent(key) => key.id,
                 Row::Section(section, count) => format!("{} {count}", section.label()),
                 _ => String::new(),

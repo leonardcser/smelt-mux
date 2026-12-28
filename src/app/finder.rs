@@ -9,7 +9,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str, Utf32String};
 use tokio::task::JoinSet;
 
 use super::rows::Tab;
-use super::space::Key;
+use super::space::{Key, Project};
 use super::start::Spot;
 use super::state::now_ms;
 use super::{App, Msg, Screen};
@@ -75,10 +75,7 @@ pub enum Place {
     Agent(Key),
     /// An agent that ended.
     Past(Key),
-    Space {
-        machine: String,
-        project: String,
-    },
+    Space(Project),
     Directory {
         machine: String,
         path: String,
@@ -289,15 +286,12 @@ impl App {
         let mut used = HashSet::new();
         let front = self.saved.spaces.len().saturating_sub(1);
         for (at, space) in self.saved.spaces.iter().enumerate().rev() {
-            let (machine, project) = (&space.machine, &space.project);
+            let (machine, project) = (&space.project.machine, &space.project.name);
             let root = self.root(machine, &space.dir, project);
             let text = prefix(machine) + root.as_ref().unwrap_or(project);
             let rank = root.as_ref().and_then(|root| rank(machine, root));
             let candidate = Candidate {
-                place: Place::Space {
-                    machine: machine.clone(),
-                    project: project.clone(),
-                },
+                place: Place::Space(space.project.clone()),
                 text,
                 title: None,
                 near: USED + near(rank),
@@ -381,8 +375,8 @@ impl App {
 
     pub fn count_visit(&mut self, space: usize) {
         let space = &self.saved.spaces[space];
-        let machine = space.machine.clone();
-        if let Some(root) = self.root(&machine, &space.dir, &space.project) {
+        let Project { machine, name } = space.project.clone();
+        if let Some(root) = self.root(&machine, &space.dir, &name) {
             self.saved.visits.add(&machine, root, now_ms());
         }
     }
@@ -424,11 +418,10 @@ impl App {
                 let cwd = self.past_cwd(&key)?.to_owned();
                 (key.machine, cwd)
             }
-            Place::Space { machine, project } => {
-                let mut spaces = self.saved.spaces.iter();
-                let space = spaces.find(|space| space.is(&machine, &project))?;
-                let root = self.root(&machine, &space.dir, &project);
-                (machine, root.unwrap_or_else(|| space.dir.clone()))
+            Place::Space(project) => {
+                let space = &self.saved.spaces[self.space_at(&project)?];
+                let root = self.root(&project.machine, &space.dir, &project.name);
+                (project.machine, root.unwrap_or_else(|| space.dir.clone()))
             }
             Place::Directory { machine, path } => (machine, path),
         };

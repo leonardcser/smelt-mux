@@ -11,7 +11,6 @@ use crate::source::State;
 
 /// Files on their way to the machine of the pane they were dropped on.
 pub struct Upload {
-    pub key: Key,
     /// What it says while it goes on.
     pub about: String,
     task: AbortHandle,
@@ -28,10 +27,10 @@ impl App {
         }
         let waits = match self.views.get(key) {
             Some(view) => view.is_blank(),
-            None => self.starting.contains_key(key),
+            None => self.lives.starts(key),
         };
-        if waits || self.reviving.contains(key) || self.upload(key).is_some() {
-            self.typed.entry(key.clone()).or_default().push(event);
+        if waits || self.lives.is_reviving(key) || self.upload(key).is_some() {
+            self.lives.change(key, |life| life.typed.push(event));
             return;
         }
         if let Event::Paste(text) = &event
@@ -51,13 +50,17 @@ impl App {
 
     /// Types what had to wait.
     pub fn catch_up(&mut self) {
-        let is_ready = |key: &&Key| {
+        let is_ready = |key: &Key| {
             let view = self.views.get(key);
             view.is_some_and(|view| !view.is_blank()) && self.upload(key).is_none()
         };
-        let ready: Vec<_> = self.typed.keys().filter(is_ready).cloned().collect();
-        for key in ready {
-            for event in self.typed.remove(&key).unwrap_or_default() {
+        let mut waiting = self.lives.those(|life| !life.typed.is_empty());
+        waiting.retain(is_ready);
+        for key in waiting {
+            for event in self
+                .lives
+                .change(&key, |life| std::mem::take(&mut life.typed))
+            {
                 self.type_into(&key, event);
             }
         }
@@ -65,7 +68,7 @@ impl App {
 
     /// The upload that the pane of `key` waits for.
     pub fn upload(&self, key: &Key) -> Option<&Upload> {
-        self.uploads.iter().find(|upload| upload.key == *key)
+        self.lives.get(key)?.upload.as_ref()
     }
 
     /// Sends the files that `text` names to the machine of a program, which cannot
@@ -92,21 +95,22 @@ impl App {
             let result = files.send(&machine).await;
             let _ = tell.send(Msg::Uploaded(tokio::task::id(), result));
         });
-        self.uploads.push(Upload {
-            key: key.clone(),
+        let upload = Upload {
             about,
             task: task.abort_handle(),
-        });
+        };
+        self.lives.change(key, |life| life.upload = Some(upload));
         true
     }
 
     pub fn uploaded(&mut self, id: tokio::task::Id, result: Result<String, String>) {
-        let mut uploads = self.uploads.iter();
-        let Some(at) = uploads.position(|upload| upload.task.id() == id) else {
-            return;
-        };
-        let Upload { key, .. } = self.uploads.remove(at);
-        match (result, self.views.get(&key)) {
+        let is = |upload: &Upload| upload.task.id() == id;
+        let keys = self
+            .lives
+            .those(|life| life.upload.as_ref().is_some_and(is));
+        let Some(key) = keys.first() else { return };
+        self.lives.change(key, |life| life.upload = None);
+        match (result, self.views.get(key)) {
             (Ok(text), Some(view)) => view.terminal().paste(&text),
             (Ok(_), None) => {}
             (Err(error), _) => self.message = Some(format!("{}: {error}", key.machine)),
@@ -115,14 +119,7 @@ impl App {
 
     /// Whether there was one to cancel.
     pub fn cancel_upload(&mut self, key: &Key) -> bool {
-        let count = self.uploads.len();
-        self.uploads.retain(|upload| {
-            let stays = upload.key != *key;
-            if !stays {
-                upload.task.abort();
-            }
-            stays
-        });
-        self.uploads.len() < count
+        let upload = self.lives.change(key, |life| life.upload.take());
+        upload.inspect(|upload| upload.task.abort()).is_some()
     }
 }

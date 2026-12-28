@@ -1,7 +1,7 @@
 //! What the user changes in the list, and how that is undone.
 
 use super::rows::Row;
-use super::space::Key;
+use super::space::{Key, Project};
 use super::state::{Mark, Marked, Saved};
 use super::{App, Item};
 use crate::source::State;
@@ -100,7 +100,7 @@ impl App {
                 process: None,
                 ..item
             };
-            self.expected.insert(key.clone(), item);
+            self.lives.change(key, |life| life.expected = Some(item));
         }
         self.revive(key, cwd);
     }
@@ -152,8 +152,11 @@ impl App {
             self.anchor = anchor.and(other);
             return;
         }
-        if let (Some(Row::Window(space, from)), Some(Row::Window(same, to))) =
-            (self.rows.get(from).cloned(), self.rows.get(to).cloned())
+        let window = |row| match self.rows.get(row)? {
+            Row::Window(key) => self.window_at(key),
+            _ => None,
+        };
+        if let (Some((space, from)), Some((same, to))) = (window(from), window(to))
             && space == same
         {
             self.saved.spaces[space].shift(from, to);
@@ -206,13 +209,11 @@ impl App {
             }
         }
         let homes: Vec<_> = group.iter().map(|key| self.home(key).clone()).collect();
-        let project = self.item(&group[0]).map(|item| item.project.clone());
+        let project = self
+            .item(&group[0])
+            .map(|item| Project::of(&group[0], item));
         let mut spaces = self.saved.spaces.iter_mut();
-        let space = spaces.find(|space| {
-            project
-                .as_ref()
-                .is_some_and(|project| space.is(&group[0].machine, project))
-        });
+        let space = spaces.find(|space| Some(&space.project) == project.as_ref());
         if let Some(space) = space {
             space.arrange(&homes);
             self.unsaved = true;

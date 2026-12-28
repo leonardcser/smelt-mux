@@ -1,0 +1,202 @@
+//! Runs the app in a terminal like its user does.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use smelt_pty::{Exit, Terminal};
+use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A machine with nothing on it yet. It ends all its terminals.
+struct Home(TempDir);
+
+impl Home {
+    fn new() -> Self {
+        let home = Self(tempfile::tempdir().unwrap());
+        let write = |path: &str, text: &str| {
+            let path = home.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("config/smelt-mux/config.toml", "auto_update = false\n");
+        // It has no smelt, whatever is installed here.
+        write("bin/smelt", "#!/bin/sh\necho 'no smelt here' >&2\nexit 1\n");
+        let smelt = home.path().join("bin/smelt");
+        let done = Command::new("chmod").arg("+x").arg(smelt).status();
+        assert!(done.unwrap().success());
+        std::fs::create_dir(home.path().join("project")).unwrap();
+        home
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        let at = |path: &str| self.path().join(path).display().to_string();
+        [
+            ("HOME", at("")),
+            ("XDG_CONFIG_HOME", at("config")),
+            ("XDG_STATE_HOME", at("state")),
+            ("XDG_CACHE_HOME", at("cache")),
+            ("PATH", format!("{}:/usr/bin:/bin", at("bin"))),
+            ("SHELL", "/bin/sh".into()),
+            ("PS1", "$ ".into()),
+            ("ENV", String::new()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into()
+    }
+
+    /// Runs the app, or a command of it.
+    fn app(&self, args: &[&str]) -> App {
+        let command = smelt_pty::Command {
+            program: env!("CARGO_BIN_EXE_smelt-mux").into(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: Some(self.path().join("project")),
+            env: self.env(),
+        };
+        let terminal = Terminal::spawn(command, |_| {});
+        terminal.resize(100, 30);
+        terminal.focus(true);
+        App(terminal)
+    }
+
+    fn terminals(&self, args: &[&str]) -> serde_json::Value {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_smelt-mux"));
+        let output = command.arg("terminal").args(args).envs(self.env()).output();
+        serde_json::from_slice(&output.unwrap().stdout).unwrap_or_default()
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let known = self.terminals(&["list"]);
+        let known = known.as_array().into_iter().flatten();
+        known
+            .map(|it| it["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        for id in self.ids() {
+            self.terminals(&["stop", &id]);
+        }
+    }
+}
+
+struct App(Terminal);
+
+impl App {
+    fn screen(&self) -> String {
+        let shown = self.0.snapshot();
+        let lines = shown.lines[shown.screen..].iter();
+        lines.map(|line| format!("{}\n", line.text)).collect()
+    }
+
+    /// Waits until the screen is so.
+    async fn until(&self, what: &str, is: impl Fn(&str) -> bool) {
+        let shows = async {
+            while !is(&self.screen()) {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let shown = timeout(WAIT, shows).await;
+        assert!(shown.is_ok(), "never {what}:\n{}", self.screen());
+    }
+
+    async fn shows(&self, text: &str) {
+        self.until(text, |screen| screen.contains(text)).await;
+    }
+
+    fn press(&self, keys: &str) {
+        for key in keys.chars() {
+            self.0.key(match key {
+                '\n' => KeyCode::Enter.into(),
+                key => KeyCode::Char(key).into(),
+            });
+        }
+    }
+
+    /// Presses a key after the prefix.
+    fn command(&self, key: char) {
+        let prefix = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        self.0.key(prefix);
+        self.press(&key.to_string());
+    }
+
+    async fn quit(self) {
+        self.command('d');
+        let ends = async {
+            while self.0.is_running() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        assert!(timeout(WAIT, ends).await.is_ok(), "{}", self.screen());
+        assert_eq!(self.0.exit(), Some(Exit::Code(0)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminals_run_on_with_their_place_while_the_app_is_gone() {
+    let home = Home::new();
+    let app = home.app(&["open", "."]);
+    app.shows("$").await;
+    app.press("echo left-$((40 + 2))\n");
+    app.shows("left-42").await;
+    app.command('%');
+    // Both have a prompt, side by side.
+    app.until("split", |screen| {
+        let first = screen.lines().next().unwrap_or_default();
+        first.matches('$').count() == 2
+    })
+    .await;
+    app.press("echo right-$((40 + 3))\n");
+    app.shows("right-43").await;
+    app.quit().await;
+    assert_eq!(home.ids().len(), 2);
+
+    let app = home.app(&[]);
+    app.shows("left-42").await;
+    app.shows("right-43").await;
+    // The one on the right still has the focus.
+    app.press("echo again-$((40 + 4))\n");
+    app.until("again on the right", |screen| {
+        let mut lines = screen.lines();
+        lines.any(|line| line.find("again-44").is_some_and(|at| at > 40))
+    })
+    .await;
+
+    app.press("exit\n");
+    app.until("one pane", |screen| !screen.contains("again-44"))
+        .await;
+    app.shows("left-42").await;
+    app.command('x');
+    app.shows("close").await;
+    app.press("y");
+    app.until("closed", |screen| !screen.contains("left-42"))
+        .await;
+    app.quit().await;
+    assert!(home.ids().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paste_reaches_the_program_in_front_but_not_through_the_help() {
+    let home = Home::new();
+    let app = home.app(&["open", "."]);
+    app.shows("$").await;
+    app.command('?');
+    app.shows("KEYS").await;
+    app.0.paste("hidden");
+    app.press("q");
+    app.until("no help", |screen| !screen.contains("KEYS"))
+        .await;
+    app.0.paste("echo seen");
+    app.shows("$ echo seen").await;
+    assert!(!app.screen().contains("hidden"));
+    app.quit().await;
+}

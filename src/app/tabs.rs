@@ -3,16 +3,16 @@
 use std::time::Instant;
 
 use super::rows::{Row, Tab};
-use super::space::{Key, Space};
-use super::{App, REST, Screen};
+use super::showing::REST;
+use super::space::{Key, Project};
+use super::{App, Screen};
 
 /// What the user was at, in whichever tab.
 #[derive(Clone, Debug)]
 pub struct Spotted {
     /// What it shows. A whole project has none.
     key: Option<Key>,
-    machine: String,
-    project: String,
+    project: Project,
 }
 
 impl App {
@@ -46,7 +46,6 @@ impl App {
             Some(row) => self.spot(row),
             None if is_front => self.target().zip(self.space()).map(|(key, space)| Spotted {
                 key: Some(key),
-                machine: space.machine.clone(),
                 project: space.project.clone(),
             }),
             None => None,
@@ -61,54 +60,34 @@ impl App {
         }
     }
 
-    /// The row at the cursor, wherever its window or project is by now.
-    pub fn rested_row(&self) -> Option<Row> {
-        let row = self.rows.get(self.cursor)?;
-        let place = |spotted: &Spotted| {
-            let mut spaces = self.saved.spaces.iter();
-            match &spotted.key {
-                Some(key) => {
-                    let mut found = spaces.enumerate();
-                    found.find_map(|(at, space)| Some(Row::Window(at, space.position(key)?)))
-                }
-                None => {
-                    let is = |space: &Space| space.is(&spotted.machine, &spotted.project);
-                    spaces.position(is).map(Row::Space)
-                }
-            }
-        };
-        match row {
-            Row::Space(_) | Row::Window(..) => place(self.rested.as_ref()?),
-            _ => Some(row.clone()),
+    /// The row at the cursor, as the list would show it now.
+    pub fn current_row(&self) -> Option<Row> {
+        match self.rows.get(self.cursor)? {
+            Row::Window(key) => Some(Row::Window(self.window(key)?.focus.clone())),
+            row => Some(row.clone()),
         }
     }
 
-    pub fn spot(&self, row: &Row) -> Option<Spotted> {
-        let (key, machine, project) = match row {
-            Row::Agent(key) => (self.row_key(row), &key.machine, &self.item(key)?.project),
-            Row::Space(at) => {
-                let space = &self.saved.spaces[*at];
-                (None, &space.machine, &space.project)
-            }
-            Row::Window(at, _) => {
-                let space = &self.saved.spaces[*at];
-                (self.row_key(row), &space.machine, &space.project)
-            }
+    fn spot(&self, row: &Row) -> Option<Spotted> {
+        let project = match row {
+            Row::Agent(key) => Project::of(key, self.item(key)?),
+            Row::Space(project) => project.clone(),
+            Row::Window(key) => self.saved.spaces[self.window_at(key)?.0].project.clone(),
             _ => return None,
         };
+        let key = self.row_key(row);
         Some(Spotted {
-            key,
-            machine: machine.clone(),
-            project: project.clone(),
+            key: key.filter(|_| !matches!(row, Row::Space(_))),
+            project,
         })
     }
 
     /// The row in this tab for what the user was at, or else for its project.
     fn find(&self, spotted: &Spotted) -> Option<Row> {
         let rows = self.stops();
-        let is_there = |space: &Space| space.is(&spotted.machine, &spotted.project);
+        let project = &spotted.project;
         let front = || {
-            let space = self.saved.spaces.iter().find(|space| is_there(space))?;
+            let space = &self.saved.spaces[self.space_at(project)?];
             Some(&space.window()?.focus)
         };
         if self.tab == Tab::Agents {
@@ -120,20 +99,14 @@ impl App {
                 return Some(Row::Agent(agent.clone()));
             }
         }
-        let shows = |row: &&Row| {
-            let Row::Window(space, window) = row else {
-                return false;
-            };
-            let panes = self.saved.spaces[*space].windows[*window].panes.all();
-            panes
-                .iter()
-                .any(|pane| Some(&pane.key) == spotted.key.as_ref())
+        let window = spotted.key.as_ref().and_then(|key| self.window(key));
+        let shows = |row: &&Row| match row {
+            Row::Window(key) => window.is_some_and(|window| window.focus == *key),
+            _ => false,
         };
         let is_near = |row: &&Row| match row {
-            Row::Space(at) => is_there(&self.saved.spaces[*at]),
-            Row::Agent(key) => self.item(key).is_some_and(|item| {
-                (&key.machine, &item.project) == (&spotted.machine, &spotted.project)
-            }),
+            Row::Space(it) => it == project,
+            Row::Agent(key) => self.item(key).is_some_and(|item| project.has(key, item)),
             _ => false,
         };
         let row = rows

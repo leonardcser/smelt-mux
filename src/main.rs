@@ -9,6 +9,7 @@ mod history;
 mod installed;
 mod load;
 mod machine;
+mod monitor;
 mod open;
 mod places;
 mod report;

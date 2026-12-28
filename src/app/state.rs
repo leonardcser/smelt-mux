@@ -1,17 +1,13 @@
 //! What the app remembers: what is open and what its user has seen.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::space::{Key, Space};
 use super::visits::Visits;
 use crate::source::{Item, State as Doing};
-use crate::terminal::state_dir;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -164,21 +160,6 @@ impl Saved {
         true
     }
 
-    pub fn load() -> Result<Self> {
-        let path = path()?;
-        match std::fs::read(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
-            text => serde_json::from_slice(&text?).with_context(|| path.display().to_string()),
-        }
-    }
-
-    pub fn save(&self) -> Result<()> {
-        let path = path()?;
-        let staged = path.with_extension("new");
-        std::fs::write(&staged, serde_json::to_vec_pretty(self)?)?;
-        Ok(std::fs::rename(staged, path)?)
-    }
-
     /// Closes the panes of some, with the windows and projects that leaves
     /// empty.
     pub fn close_panes(&mut self, closes: impl Fn(&Key) -> bool) {
@@ -312,10 +293,6 @@ fn name(key: &Key) -> String {
 fn news_ms(item: &Item) -> Option<u64> {
     let asked = (item.state == Doing::NeedsYou).then_some(item.since_ms);
     item.finished_at_ms.max(asked)
-}
-
-fn path() -> Result<PathBuf> {
-    Ok(state_dir()?.join("state.json"))
 }
 
 pub fn now_ms() -> u64 {

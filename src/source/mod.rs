@@ -11,10 +11,8 @@ use std::pin::Pin;
 
 use smelt_pty::{Event, Terminal};
 
-use crate::history::Sample;
-use crate::load::Load;
 use crate::machine::Machine;
-use crate::report::Builds;
+use crate::monitor::Monitor;
 pub use crate::terminal::Size;
 
 pub use self::smelt::Smelt;
@@ -105,11 +103,11 @@ pub trait Source: Send + Sync {
     }
 }
 
-/// The sources of a machine.
-pub fn sources(machine: &Machine) -> Vec<Box<dyn Source>> {
+/// The sources of a machine, whose monitor hears of its terminals.
+pub fn sources(machine: &Machine, monitor: &Monitor) -> Vec<Box<dyn Source>> {
     vec![
         Box::new(Smelt::new(machine.clone())),
-        Box::new(Terminals::new(machine.clone())),
+        Box::new(Terminals::new(machine.clone(), monitor.terminals())),
     ]
 }
 
@@ -121,12 +119,6 @@ pub enum Kind {
 
 pub enum News {
     Items(Vec<Item>),
-    /// How busy the machine is, its home directory and what is installed there.
-    Machine(Load, String, Builds),
-    /// How busy it was, oldest first. Some of it may be known.
-    Past(Vec<Sample>),
-    /// Someone there wants to see a directory.
-    Open(String),
     /// The source cannot tell for now, and why. What it told may still be so.
     Lost(String),
 }
