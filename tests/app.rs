@@ -145,6 +145,13 @@ impl App {
     }
 }
 
+fn split_prompts(screen: &str) -> bool {
+    // A login shell can put the host name in its prompt, making it wrap.
+    let mut halves = screen.lines().filter_map(|line| line.split_once('│'));
+    halves.clone().any(|(left, _)| left.contains('$'))
+        && halves.any(|(_, right)| right.contains('$'))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn terminals_run_on_with_their_place_while_the_app_is_gone() {
     let home = Home::new();
@@ -153,12 +160,7 @@ async fn terminals_run_on_with_their_place_while_the_app_is_gone() {
     app.press("echo left-$((40 + 2))\n");
     app.shows("left-42").await;
     app.command('%');
-    // Both have a prompt, side by side.
-    app.until("split", |screen| {
-        let first = screen.lines().next().unwrap_or_default();
-        first.matches('$').count() == 2
-    })
-    .await;
+    app.until("split", split_prompts).await;
     app.press("echo right-$((40 + 3))\n");
     app.shows("right-43").await;
     app.quit().await;
@@ -216,8 +218,7 @@ async fn who_knows_no_keys_is_told_them() {
     app.shows("split to the right").await;
     app.press("%");
     app.until("split", |screen| {
-        let first = screen.lines().next().unwrap_or_default();
-        first.matches('$').count() == 2 && !screen.contains("split to the right")
+        split_prompts(screen) && !screen.contains("split to the right")
     })
     .await;
     app.command('?');
