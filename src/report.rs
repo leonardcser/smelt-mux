@@ -36,8 +36,8 @@ pub enum Line {
     Pong,
     /// How busy it was: at first all it knows, and then what is new.
     Past(Vec<Sample>),
-    /// Someone on the machine wants to see a directory.
-    Open(String),
+    #[serde(untagged)]
+    Request(crate::open::Request),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,7 +101,7 @@ pub async fn watch() -> Result<()> {
     let listener = Listener::new()?;
     let opened = async {
         loop {
-            print(&Line::Open(listener.next().await?))?;
+            print(&Line::Request(listener.next().await?))?;
         }
     };
     history::keep_recording()?;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use smelt_pty::{Command, Event, Exit, Terminal};
+use smelt_pty::{Command, Event, Terminal};
 use smelt_worktree::Placer;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixListener;
@@ -41,6 +41,7 @@ pub async fn run(id: String, start: Start) -> Result<()> {
         command: start.command,
         program: String::new(),
         process: None,
+        foreground_cwd: None,
         created_at_ms: 0,
         exit: None,
         id,
@@ -98,7 +99,7 @@ pub async fn run(id: String, start: Start) -> Result<()> {
                     if stopping || record.command.is_empty() {
                         break;
                     }
-                    record.exit = terminal.exit().map(describe);
+                    record.exit = terminal.exit().map(Into::into);
                     if is_kept {
                         files.write(&record)?;
                     }
@@ -141,14 +142,5 @@ fn program(record: &Record) -> Command {
         args,
         cwd: Some(record.cwd.clone().into()),
         env: vec![("SMELT_MUX_TERMINAL".into(), record.id.clone())],
-    }
-}
-
-fn describe(exit: Exit) -> String {
-    match exit {
-        Exit::Code(code) => format!("exit code {code}"),
-        Exit::Signal(signal) => format!("signal {signal}"),
-        Exit::Failed(error) => error,
-        Exit::Lost => "lost".into(),
     }
 }

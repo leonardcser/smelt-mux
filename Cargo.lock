@@ -1713,7 +1713,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smelt-ansi"
 version = "0.6.0"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "smelt-style",
 ]
@@ -1721,7 +1721,7 @@ dependencies = [
 [[package]]
 name = "smelt-control"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "libc",
  "notify",
@@ -1739,7 +1739,7 @@ dependencies = [
 [[package]]
 name = "smelt-http"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "idna_adapter",
  "reqwest",
@@ -1751,7 +1751,7 @@ dependencies = [
 [[package]]
 name = "smelt-jsonrpc"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1788,7 +1788,7 @@ dependencies = [
 [[package]]
 name = "smelt-paths"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "dirs",
  "libc",
@@ -1798,7 +1798,7 @@ dependencies = [
 [[package]]
 name = "smelt-protocol"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1811,7 +1811,7 @@ dependencies = [
 [[package]]
 name = "smelt-pty"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "alacritty_terminal",
  "crossterm",
@@ -1825,7 +1825,7 @@ dependencies = [
 [[package]]
 name = "smelt-style"
 version = "0.7.0"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -1834,7 +1834,7 @@ dependencies = [
 [[package]]
 name = "smelt-term"
 version = "0.11.1"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "crossterm",
  "libc",
@@ -1846,7 +1846,7 @@ dependencies = [
 [[package]]
 name = "smelt-text"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "similar",
  "smelt-style",
@@ -1856,18 +1856,21 @@ dependencies = [
 [[package]]
 name = "smelt-upgrade"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "reqwest",
+ "serde",
+ "serde_json",
  "sha2",
  "smelt-http",
+ "smelt-paths",
  "tokio",
 ]
 
 [[package]]
 name = "smelt-worktree"
 version = "0.0.0-dev"
-source = "git+https://github.com/leonardcser/smelt?branch=main#fbd3da302a06a2440d0c7e30939998691b59803e"
+source = "git+https://github.com/leonardcser/smelt?branch=main#bbf81b996161892d440a5be1eb71036d198c0d69"
 dependencies = [
  "sha2",
  "smelt-paths",

@@ -72,6 +72,7 @@ impl App {
             event => matches!(event, Event::Paste(_)),
         };
         if is_use {
+            self.pending_focus = None;
             self.closed = None;
         }
         match event {

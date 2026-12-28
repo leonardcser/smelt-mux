@@ -1,6 +1,6 @@
 //! Runs the commands like a user or an agent does.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -16,6 +16,17 @@ fn run(state: &Path, args: &[&str]) -> Output {
     command.arg("terminal").args(args).output().unwrap()
 }
 
+fn send(state: &Path, id: &str, bytes: &[u8]) -> Output {
+    let mut child = command(state)
+        .args(["terminal", "send", id])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 fn printed(output: Output) -> String {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{errors}");
@@ -26,7 +37,7 @@ fn printed(output: Output) -> String {
 fn a_terminal_runs_on_until_it_is_stopped() {
     let state = tempfile::tempdir().unwrap();
     let state = state.path();
-    let line = "echo hello; exec sleep 100";
+    let line = "cd /usr; echo hello; exec sleep 100";
     let id = printed(run(
         state,
         &["start", "--name=greeter", "--cwd=/", "--", line],
@@ -42,6 +53,7 @@ fn a_terminal_runs_on_until_it_is_stopped() {
     assert_eq!(known[0]["id"], id);
     assert_eq!(known[0]["name"], "greeter");
     assert_eq!(known[0]["cwd"], "/");
+    assert_eq!(known[0]["foreground_cwd"], "/usr");
 
     printed(run(state, &["stop", &id]));
     assert_eq!(list(), serde_json::json!([]));
@@ -49,6 +61,77 @@ fn a_terminal_runs_on_until_it_is_stopped() {
     assert_eq!(gone.status.code(), Some(1));
     let error = String::from_utf8(gone.stderr).unwrap();
     assert_eq!(error, format!("Error: no terminal {id}\n"));
+}
+
+#[test]
+fn send_types_into_the_program_and_screen_leaves_out_scrollback() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let line = r"stty -echo; echo ready; read answer
+        echo one; echo two; echo three; echo got:$answer; exit 23";
+    let id = printed(run(state, &["start", "--size", "80", "3", "--", line]));
+    wait_for(|| printed(run(state, &["text", &id])) == "ready");
+    assert!(
+        !send(state, &id, &vec![b'x'; 1024 * 1024 + 1])
+            .status
+            .success()
+    );
+    printed(send(state, &id, b"hel"));
+    printed(send(state, &id, b"lo\r"));
+    let waited = run(state, &["wait", &id]);
+    assert_eq!(waited.status.code(), Some(23));
+    assert!(waited.stdout.is_empty() && waited.stderr.is_empty());
+    assert!(!run(state, &["send", &id]).status.success());
+    wait_for(|| {
+        let list: serde_json::Value =
+            serde_json::from_str(&printed(run(state, &["list"]))).unwrap();
+        list[0]["exit"] == serde_json::json!({"code":23})
+    });
+    let all = printed(run(state, &["text", &id]));
+    let screen = printed(run(state, &["text", &id, "--screen"]));
+    printed(run(state, &["stop", &id]));
+    assert_eq!(all, "ready\none\ntwo\nthree\ngot:hello");
+    assert_eq!(screen, "three\ngot:hello");
+}
+
+#[test]
+fn follow_streams_new_bytes_and_returns_the_program_status() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let line = r"stty -echo; echo history
+        for i in {1..10}; do read -t 1 answer && break; printf '.'; done
+        printf '\033[31mend\033[0m'; exit 7";
+    let id = printed(run(state, &["start", "--", "/bin/bash", "-c", line]));
+    wait_for(|| printed(run(state, &["text", &id])).starts_with("history"));
+    let mut follow = command(state)
+        .args(["terminal", "follow", &id])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = follow.stdout.take().unwrap();
+    let mut first = [0];
+    stdout.read_exact(&mut first).unwrap();
+    assert_eq!(first, [b'.']);
+    printed(send(state, &id, b"\r"));
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    assert_eq!(follow.wait().unwrap().code(), Some(7));
+    assert_eq!(rest.trim_start_matches('.'), "\x1b[31mend\x1b[0m");
+    let styled = printed(run(state, &["text", &id, "--ansi"]));
+    assert!(styled.ends_with("\x1b[0;38;5;1mend\x1b[0m"), "{styled:?}");
+    printed(run(state, &["stop", &id]));
+}
+
+#[test]
+fn ansi_capture_keeps_styles_aligned_after_wide_text_and_wraps() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let line = r"printf '界\033[1;38;2;9;40;255mabcdef\033[0m!'";
+    let id = printed(run(state, &["start", "--size", "6", "3", "--", line]));
+    printed(run(state, &["wait", &id]));
+    let styled = printed(run(state, &["text", &id, "--screen", "--ansi"]));
+    printed(run(state, &["stop", &id]));
+    assert_eq!(styled, "界\x1b[0;1;38;2;9;40;255mabcdef\x1b[0m!");
 }
 
 #[test]
@@ -147,10 +230,15 @@ fn a_directory_opens_in_the_app_that_watches_the_machine() {
     assert!(open("bin/..").unwrap().status.success());
     assert!(open("dev:~/code").unwrap().status.success());
     let mut opened = lines.map(Result::unwrap);
-    let mut opened = || opened.find(|line| line.starts_with("{\"open\"")).unwrap();
-    assert_eq!(opened(), r#"{"open":"/usr"}"#);
-    assert_eq!(opened(), r#"{"open":"dev:~/code"}"#);
+    let mut place = || opened.find(|line| line.starts_with("{\"open\"")).unwrap();
+    assert_eq!(place(), r#"{"open":"/usr"}"#);
+    assert_eq!(place(), r#"{"open":"dev:~/code"}"#);
 
+    let id = printed(run(state.path(), &["start", "--", "sleep 20"]));
+    printed(run(state.path(), &["focus", &id]));
+    let focus = opened.find(|line| line.starts_with("{\"focus\"")).unwrap();
+    assert_eq!(focus, format!(r#"{{"focus":"{id}"}}"#));
+    printed(run(state.path(), &["stop", &id]));
     drop(watch.stdin.take());
     assert!(watch.wait().unwrap().success());
 }

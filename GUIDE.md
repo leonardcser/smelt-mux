@@ -17,9 +17,9 @@ the old one stays.
 - smelt-mux restarts once you were in another window for a minute and nothing is
   open in it that you would lose.
 - `smelt-mux update` does it now, and says how it went on each machine.
-- Only builds that GitHub made update by themselves. One that you built stays
-  until you run `smelt-mux update`, and a commit that is not on `main` stays even
-  then.
+- Only builds that GitHub made update by themselves. For a local build,
+  `smelt-mux update` will only install GitHub's latest build if it is the same
+  commit. Otherwise, repeat the install steps to switch to `main`.
 - The settings of smelt on each machine decide about smelt, such as
   `autoupgrade = "off"`.
 
@@ -232,6 +232,37 @@ Each machine offers up to 20,000 directories, the ones near your `roots` first.
 A `+` after the count in the finder says there are more. To leave a big directory
 out, name it in a `.ignore` file above it: `echo tmp >> ~/dev/.ignore`. Tools
 such as `rg` and `fd` read that file too.
+
+### Terminals
+
+`smelt-mux terminal list` prints JSON with the IDs on this machine. `cwd` is
+the starting directory. `foreground_cwd` is the current directory of the
+foreground process, or null if the machine cannot tell.
+`exit` is null while running, then e.g. `{"code": 0}` or `{"signal": 15}`.
+
+`text` joins wrapped lines and includes scrollback. Use `--screen` for just
+the current screen and `--ansi` for colors and styles. Reading a terminal
+does not focus or resize it.
+
+```sh
+id=$(smelt-mux terminal start --size 100 30 -- 'npm run dev')
+smelt-mux terminal text "$id" | tail -100
+smelt-mux terminal text "$id" --screen
+printf 'yes\r' | smelt-mux terminal send "$id"  # yes, then Enter
+printf '\003' | smelt-mux terminal send "$id"   # Ctrl-C
+```
+
+`send` reads up to 1 MiB and sends it at EOF without adding Enter. Success
+means the terminal accepted the bytes, not that the program read them. On
+error, check the screen before retrying: some input may have arrived.
+
+`smelt-mux terminal follow "$id"` streams new raw output, including control
+sequences, until the program ends. It reports an error if output is lost.
+`smelt-mux terminal wait "$id"` waits without printing. Both return the
+program's exit code, or 128 plus the signal number.
+
+`smelt-mux terminal focus "$id"` asks connected apps to show the terminal.
+For another machine, put `ssh dev` before `smelt-mux`.
 
 ## Usage
 

@@ -39,13 +39,22 @@ build. Use your own shell for everything else.
 ```bash
 smelt-mux terminal start --name server --cwd <dir> -- "npm run dev"
 smelt-mux terminal list
-smelt-mux terminal text <id>
+smelt-mux terminal text <id> --screen
+printf 'yes\r' | smelt-mux terminal send <id>
+smelt-mux terminal follow <id>
+smelt-mux terminal wait <id>
+smelt-mux terminal focus <id>
 smelt-mux terminal stop <id>
 ```
 
 On another machine, put `ssh <machine>` in front.
 
-- `text` prints the scrollback too, so pipe it through `tail`.
+- Omit `--screen` for scrollback and pipe through `tail`.
+- `send` sends stdin as is. `\r` presses Enter. Check what is running first.
+  Only send input to terminals you started or were asked to control. Check
+  the screen before retrying after an error.
+- `follow` streams new raw output. `wait` is silent. Both return the exit status.
+- `focus` changes what the user sees. Only use it when asked.
 - A program that ends leaves its last screen until you or the user stop it.
 - Stop only the ones you started.
 

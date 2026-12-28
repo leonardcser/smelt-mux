@@ -7,6 +7,7 @@ use super::space::{Key, Space};
 use super::{App, Link};
 use crate::history::KEPT_MS;
 use crate::monitor::About;
+use crate::open::Request;
 use crate::source::{Item, Kind, News};
 
 impl App {
@@ -27,7 +28,24 @@ impl App {
                 let end_ms = past.last().map_or(0, |sample| sample.at_ms);
                 past.retain(|sample| sample.at_ms + KEPT_MS >= end_ms);
             }
-            About::Open(place) => self.open_place(machine, &place),
+            About::Request(Request::Open(place)) => {
+                self.pending_focus = None;
+                self.open_place(machine, &place);
+            }
+            About::Request(Request::Focus(id)) => {
+                let key = Key {
+                    machine: station.machine.name.clone(),
+                    source: "terminal".into(),
+                    id,
+                };
+                self.awaited = None;
+                self.pending_focus = None;
+                if self.items.contains_key(&key) {
+                    self.open(&key);
+                } else {
+                    self.pending_focus = Some(key);
+                }
+            }
             About::Latency(ms) => station.latency_ms = ms,
             About::Lost => {
                 station.load = None;
@@ -104,6 +122,11 @@ impl App {
         self.find_starters();
         self.update_panes();
         self.refresh();
+        if let Some(key) = self.pending_focus.take_if(|key| is_ours(key))
+            && self.items.contains_key(&key)
+        {
+            self.open(&key);
+        }
     }
 
     fn drop_gone(&mut self, key: &Key) {

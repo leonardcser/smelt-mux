@@ -85,7 +85,7 @@ const COLORS: [Color; 6] = [
 
 /// How the app ended.
 pub enum End {
-    Done,
+    Done(i32),
     /// Another version is installed, which goes on with this screen.
     Replaced(Screen),
 }
@@ -289,6 +289,8 @@ pub struct App {
     started_count: usize,
     /// A directory to show once its machine answers.
     awaited: Option<(usize, String)>,
+    /// A focus request can arrive before the next terminal inventory.
+    pending_focus: Option<Key>,
     /// Focus changes can wake a pane. Redrawing the same pane cannot.
     last_focus: Option<Key>,
     /// What the last key closed, if it was selected or had the focus, and where.
@@ -380,6 +382,7 @@ impl App {
             stay: None,
             started_count: 0,
             awaited: None,
+            pending_focus: None,
             last_focus: None,
             closed: None,
             homes: BTreeMap::new(),

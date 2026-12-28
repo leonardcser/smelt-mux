@@ -240,7 +240,7 @@ fn past(saved: SavedSession) -> Past {
         .unwrap_or("untitled");
     Past {
         title: title.to_owned(),
-        ended_at_ms: saved.ended.map_or(saved.updated_at_ms, |end| end.at_ms),
+        ended_at_ms: saved.updated_at_ms,
         item: Item {
             id: saved.id,
             name: saved.slug.unwrap_or_else(|| title.to_owned()),

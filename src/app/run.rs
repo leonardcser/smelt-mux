@@ -186,7 +186,7 @@ async fn show<W: Write>(
         }
         app.save(store);
         if app.quit {
-            return Ok(End::Done);
+            return Ok(End::Done(0));
         }
     }
 }

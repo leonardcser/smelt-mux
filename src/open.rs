@@ -6,6 +6,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
@@ -20,25 +21,44 @@ fn directory() -> Result<PathBuf> {
     private(state_dir()?.join("watchers"))
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Request {
+    Open(String),
+    Focus(String),
+}
+
 /// Shows `place` in the apps that watch this machine, or in a new one here.
 pub async fn open(place: &str) -> Result<End> {
     let place = resolve(place)?;
-    let mut heard = false;
-    for entry in fs::read_dir(directory()?)? {
-        let path = entry?.path();
-        match UnixStream::connect(&path).await {
-            Ok(mut watcher) => heard |= watcher.write_all(place.as_bytes()).await.is_ok(),
-            // Its process is gone.
-            Err(_) => drop(fs::remove_file(path)),
-        }
-    }
-    if heard {
-        return Ok(End::Done);
+    if notify(Request::Open(place.clone())).await? {
+        return Ok(End::Done(0));
     }
     if !std::io::stdout().is_terminal() {
         bail!("no smelt-mux shows this machine");
     }
     app::run(Some(place), None).await
+}
+
+pub async fn focus(id: String) -> Result<()> {
+    if !notify(Request::Focus(id)).await? {
+        bail!("no smelt-mux shows this machine");
+    }
+    Ok(())
+}
+
+async fn notify(request: Request) -> Result<bool> {
+    let bytes = serde_json::to_vec(&request)?;
+    let mut heard = false;
+    for entry in fs::read_dir(directory()?)? {
+        let path = entry?.path();
+        match UnixStream::connect(&path).await {
+            Ok(mut watcher) => heard |= watcher.write_all(&bytes).await.is_ok(),
+            // Its process is gone.
+            Err(_) => drop(fs::remove_file(path)),
+        }
+    }
+    Ok(heard)
 }
 
 /// The full path of a directory here. `machine:dir` stays, as only the app
@@ -68,13 +88,14 @@ impl Listener {
         Ok(Self { socket, path })
     }
 
-    pub async fn next(&self) -> Result<String> {
+    pub async fn next(&self) -> Result<Request> {
         loop {
             let (stream, _) = self.socket.accept().await?;
-            let mut place = String::new();
-            let read = stream.take(LONGEST).read_to_string(&mut place).await;
-            if read.is_ok() && !place.is_empty() {
-                return Ok(place);
+            let mut bytes = Vec::new();
+            if stream.take(LONGEST).read_to_end(&mut bytes).await.is_ok()
+                && let Ok(request) = serde_json::from_slice(&bytes)
+            {
+                return Ok(request);
             }
         }
     }

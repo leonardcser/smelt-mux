@@ -15,7 +15,6 @@ use crate::config::Config;
 use crate::installed;
 use crate::machine::{Machine, OFFLINE, retry_after};
 use crate::report::BUILD;
-use crate::terminal::cache_dir;
 
 const NAME: &str = "smelt-mux";
 const WEB: &str = "https://github.com/leonardcser/smelt-mux";
@@ -113,38 +112,39 @@ struct Own {
     exe: PathBuf,
     /// The whole commit that it was built from. Empty without Git.
     commit: String,
-    /// GitHub built it for others to install, so it may replace itself.
-    is_published: bool,
-    /// The page of its repository, and what Git calls that.
+    /// Only builds published from main can be ordered.
+    order: Option<u32>,
     web: String,
-    repo: String,
-    cache: PathBuf,
 }
 
 impl Own {
     fn installed() -> Result<Self, String> {
-        let cache = cache_dir().map_err(|error| error.to_string())?;
         Ok(Self {
             exe: installed::path()?.to_owned(),
             commit: env!("SMELT_MUX_COMMIT").into(),
-            is_published: env!("SMELT_MUX_PUBLISHED") == "1",
+            order: option_env!("SMELT_MUX_ORDER").map(|order| order.parse().expect("commit count")),
             web: WEB.into(),
-            repo: format!("{WEB}.git"),
-            cache: cache.join("update"),
         })
     }
 
     async fn update(self, auto: bool) -> Result<String, String> {
-        let commit = main_build::newest(&self.web, NAME, TARGET).await?;
-        if !main_build::is_newer(&self.cache, &self.repo, &self.commit, &commit).await? {
-            return Ok(format!("{BUILD} is up to date"));
+        let main_build::Build { commit, order } =
+            main_build::newest(&self.web, NAME, TARGET).await?;
+        match self.order {
+            Some(current) if order <= current => return Ok(format!("{BUILD} is up to date")),
+            // A manual update can switch a local build to the published binary
+            // of the same commit, but cannot establish ancestry for any other.
+            None if auto || self.commit != commit => {
+                return Ok(format!("{BUILD} is a local build"));
+            }
+            _ => {}
         }
         let archive = main_build::archive(&self.web, NAME, TARGET, &commit);
         let program = Program {
             name: NAME,
             exe: self.exe,
         };
-        if auto && (!self.is_published || program.has_failed(&archive)) {
+        if auto && program.has_failed(&archive) {
             return Ok(format!("{BUILD}, {} is available", &commit[..9]));
         }
         let Some(lock) = program.try_lock()? else {
@@ -186,10 +186,6 @@ mod tests {
 
     fn run(directory: &Path, script: &str) -> String {
         let mut command = Command::new("sh");
-        for role in ["AUTHOR", "COMMITTER"] {
-            command.env(format!("GIT_{role}_NAME"), "test");
-            command.env(format!("GIT_{role}_EMAIL"), "test@example.org");
-        }
         let output = command
             .args(["-ec", script])
             .current_dir(directory)
@@ -206,7 +202,8 @@ mod tests {
         let script = format!(
             "printf '#!/bin/sh\necho {NAME} {says}\n' > {NAME}; chmod +x {NAME}
              tar -czf {file} {NAME}
-             if command -v sha256sum >/dev/null; then sha256sum {file}; else shasum -a 256 {file}; fi > SHA256SUMS"
+             echo '# {commit} 42' > SHA256SUMS
+             if command -v sha256sum >/dev/null; then sha256sum {file}; else shasum -a 256 {file}; fi >> SHA256SUMS"
         );
         run(directory.path(), &script);
         server.reset().await;
@@ -223,42 +220,38 @@ mod tests {
     async fn only_a_published_build_replaces_itself_and_a_broken_one_is_tried_once() {
         let directory = tempfile::tempdir().unwrap();
         let directory = directory.path();
-        let commits = run(
-            directory,
-            "git init -qb main
-             git -c commit.gpgsign=false commit -q --allow-empty -m old
-             git -c commit.gpgsign=false commit -q --allow-empty -m new
-             git rev-parse HEAD~ HEAD",
-        );
-        let (old, new) = commits.split_once('\n').unwrap();
+        let old = &"a".repeat(40);
+        let new = &"b".repeat(40);
         let server = MockServer::start().await;
         let exe = directory.join(NAME);
         fs::write(&exe, "old").unwrap();
-        let update = |commit: &str, is_published, auto| {
+        let update = |commit: &str, order, auto| {
             let own = Own {
                 exe: exe.clone(),
                 commit: commit.into(),
-                is_published,
+                order,
                 web: server.uri(),
-                repo: directory.display().to_string(),
-                cache: directory.join("cache"),
             };
             own.update(auto)
         };
         let available = Ok(format!("{BUILD}, {} is available", &new[..9]));
 
         publish(&server, new, "another").await;
-        assert_eq!(update(old, false, true).await, available);
-        let error = update(old, true, true).await.unwrap_err();
+        let local = Ok(format!("{BUILD} is a local build"));
+        assert_eq!(update(old, None, false).await, local);
+        assert_eq!(update(new, None, true).await, local);
+        let current = Ok(format!("{BUILD} is up to date"));
+        assert_eq!(update(old, Some(43), true).await, current);
+        assert_eq!(update(new, Some(42), false).await, current);
+        let error = update(old, Some(41), true).await.unwrap_err();
         assert!(error.contains("self-check"), "{error}");
-        assert_eq!(update(old, true, true).await, available);
+        assert_eq!(update(old, Some(41), true).await, available);
         assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
 
         publish(&server, new, &new[..9]).await;
-        let updated = update(old, true, false).await;
+        let updated = update(old, Some(41), false).await;
         assert_eq!(updated, Ok(format!("updated to {}", &new[..9])));
         assert!(fs::read_to_string(&exe).unwrap().contains(&new[..9]));
-        let done = update(new, true, true).await;
-        assert_eq!(done, Ok(format!("{BUILD} is up to date")));
+        assert_eq!(update(new, None, false).await, updated);
     }
 }

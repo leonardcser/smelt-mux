@@ -181,6 +181,24 @@ fn a_terminal_has_a_window_from_the_start_and_an_agent_once_opened() {
 }
 
 #[test]
+fn focus_can_arrive_before_the_terminal_inventory() {
+    let mut app = app();
+    let focus = |id: &str| About::Request(crate::open::Request::Focus(id.into()));
+    app.hear(0, focus("b1"));
+    app.learn(0, AGENT, items(&["b1"]));
+    app.learn(0, TERMINAL, items(&["a1", "b1"]));
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "b1")));
+    app.hear(0, focus("a1"));
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "a1")));
+
+    // A late inventory must not interrupt the user typing in a1.
+    app.hear(0, focus("c1"));
+    press(&mut app, "x");
+    app.learn(0, TERMINAL, items(&["a1", "b1", "c1"]));
+    assert_eq!(app.target(), Some(key(&app, TERMINAL, "a1")));
+}
+
+#[test]
 fn a_shell_keeps_its_place_across_shutdown_and_loss_of_connection() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1", "a2", "b1"]));

@@ -280,7 +280,9 @@ fn item(record: Record) -> Item {
         name: name.unwrap_or_else(|| SHELL.into()),
         project: record.project,
         cwd: record.cwd,
-        state: record.exit.map_or(State::Idle, State::Ended),
+        state: record
+            .exit
+            .map_or(State::Idle, |exit| State::Ended(exit.to_string())),
         since_ms: record.created_at_ms,
         created_at_ms: record.created_at_ms,
         stays: !record.command.is_empty(),

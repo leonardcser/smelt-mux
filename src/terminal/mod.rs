@@ -4,12 +4,13 @@
 //! A terminal has three files in a private directory: its record, a lock that
 //! its process holds for as long as it lives, and the socket.
 
+mod ansi;
 mod foreground;
 mod holder;
 
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -17,11 +18,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, Result, bail};
 use serde::{Deserialize, Serialize};
-use smelt_pty::Terminal;
+use smelt_pty::{Exit, remote};
 use smelt_worktree::ProjectSnapshot;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use crate::{installed, places};
@@ -45,6 +45,9 @@ pub struct Record {
     pub cwd: String,
     /// The project of that directory, named like smelt does.
     pub project: String,
+    /// Where the foreground process is now, when the OS can tell.
+    #[serde(default)]
+    pub foreground_cwd: Option<String>,
     /// Its name, if it was given one.
     pub name: Option<String>,
     /// The title its program set.
@@ -61,7 +64,38 @@ pub struct Record {
     pub created_at_ms: u64,
     /// How its program ended. A shell takes its terminal with it.
     #[serde(default)]
-    pub exit: Option<String>,
+    pub exit: Option<Status>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Code(i32),
+    Signal(i32),
+    Failed(String),
+    Lost,
+}
+
+impl From<Exit> for Status {
+    fn from(exit: Exit) -> Self {
+        match exit {
+            Exit::Code(code) => Self::Code(code),
+            Exit::Signal(signal) => Self::Signal(signal),
+            Exit::Failed(error) => Self::Failed(error),
+            Exit::Lost => Self::Lost,
+        }
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(code) => write!(f, "exit code {code}"),
+            Self::Signal(signal) => write!(f, "signal {signal}"),
+            Self::Failed(error) => f.write_str(error),
+            Self::Lost => f.write_str("lost"),
+        }
+    }
 }
 
 /// What to run in a new terminal.
@@ -74,7 +108,7 @@ pub struct Start {
     #[arg(long)]
     pub name: Option<String>,
     /// Its columns and rows until someone shows it.
-    #[arg(long, num_args = 2, value_names = ["COLUMNS", "ROWS"], hide = true)]
+    #[arg(long, num_args = 2, value_names = ["COLUMNS", "ROWS"], value_parser = clap::value_parser!(u16).range(1..))]
     pub size: Option<Vec<u16>>,
     /// Program to run instead of a shell. A single argument is a command line
     /// for the shell.
@@ -146,7 +180,9 @@ impl Files {
         }
         match fs::read(&self.record) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            record => Ok(Some(serde_json::from_slice(&record?)?)),
+            record => serde_json::from_slice(&record?)
+                .map(Some)
+                .with_context(|| format!("cannot read terminal record {}", self.record.display())),
         }
     }
 
@@ -327,6 +363,7 @@ pub fn list() -> Result<Vec<Record>> {
         if let Some(mut record) = Files::within(&directory, id).read()? {
             if let Some((process, name)) = foreground::program(record.pid) {
                 (record.process, record.program) = (Some(process), name);
+                record.foreground_cwd = foreground::cwd(process);
             }
             records.push(record);
         }
@@ -412,14 +449,54 @@ pub async fn attach(shell: Option<Start>) -> Result<()> {
     Ok(())
 }
 
-/// The scrollback and the screen of a terminal.
-pub async fn text(id: &str) -> Result<String> {
-    let stream = open(id).await?;
-    let shown = std::sync::Arc::new(Notify::new());
-    let tell = shown.clone();
-    let terminal = Terminal::attach(stream, move |_| tell.notify_one());
-    timeout(READY, shown.notified())
+pub async fn focus(id: String) -> Result<()> {
+    find(&id)?;
+    crate::open::focus(id).await
+}
+
+pub async fn text(id: &str, screen: bool, ansi: bool) -> Result<String> {
+    let mut snapshot = timeout(READY, remote::snapshot(open(id).await?))
         .await
-        .context("the terminal does not answer")?;
-    Ok(terminal.snapshot().text().trim_end().to_owned())
+        .context("the terminal does not answer")??;
+    if screen {
+        snapshot.lines.drain(..snapshot.screen);
+    }
+    if ansi {
+        Ok(ansi::text(&snapshot))
+    } else {
+        Ok(snapshot.text().trim_end().to_owned())
+    }
+}
+
+pub async fn send(id: &str) -> Result<()> {
+    const LIMIT: u64 = 1024 * 1024;
+    let (files, record) = find(id)?;
+    if let Some(exit) = record.exit {
+        bail!("the program has ended: {exit}");
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        bail!("input exceeds 1 MiB");
+    }
+    let stream = UnixStream::connect(files.socket).await?;
+    timeout(READY, remote::send(stream, &bytes))
+        .await
+        .context("timed out; input may have been delivered")?
+        .context("input not confirmed")
+}
+
+pub async fn wait(id: &str, follow: bool) -> Result<i32> {
+    let stream = open(id).await?;
+    let exit = if follow {
+        remote::follow(stream, tokio::io::stdout()).await?
+    } else {
+        remote::wait(stream).await?
+    };
+    match exit {
+        Exit::Code(code) => Ok(code),
+        Exit::Signal(signal) => Ok(128 + signal),
+        Exit::Failed(error) => bail!("{error}"),
+        Exit::Lost => bail!("lost connection to terminal {id}"),
+    }
 }

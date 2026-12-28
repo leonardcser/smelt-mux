@@ -27,8 +27,7 @@ pub enum About {
     Past(Vec<Sample>),
     /// Round trip in milliseconds, or no reply yet.
     Latency(Option<u64>),
-    /// Someone there wants to see a directory.
-    Open(String),
+    Request(crate::open::Request),
     /// It cannot tell for now.
     Lost,
 }
@@ -123,12 +122,15 @@ impl Monitor {
                     self.set_terminals(Ok(report.terminals));
                 }
                 Ok(Line::Past(samples)) => tell(About::Past(samples)),
-                Ok(Line::Open(place)) => tell(About::Open(place)),
+                Ok(Line::Request(request)) => tell(About::Request(request)),
                 Ok(Line::Pong) => {
                     if let Some(start) = sent.take() {
                         ready = true;
                         tell(About::Latency(Some(start.elapsed().as_millis() as u64)));
                     }
+                }
+                Err(error) if line.trim_start().starts_with('{') => {
+                    return format!("invalid smelt-mux watch report: {error}");
                 }
                 Err(_) => {}
             }

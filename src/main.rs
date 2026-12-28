@@ -89,7 +89,23 @@ enum Terminal {
     /// List them as JSON
     List,
     /// Print what one shows, with its scrollback
-    Text { id: String },
+    Text {
+        id: String,
+        /// Only the current screen, without scrollback
+        #[arg(long)]
+        screen: bool,
+        /// Preserve colors and attributes as ANSI escapes
+        #[arg(long)]
+        ansi: bool,
+    },
+    /// Send standard input (up to 1 MiB) verbatim at EOF, without adding Enter
+    Send { id: String },
+    /// Stream new raw output until the program ends, returning its exit status
+    Follow { id: String },
+    /// Wait for the program and return its exit status
+    Wait { id: String },
+    /// Show this terminal in the apps watching this machine
+    Focus { id: String },
     /// End one
     Stop { id: String },
     /// Start or find one as the first line of standard input asks, and talk to
@@ -115,7 +131,7 @@ fn main() {
     // Before an update can replace it.
     let _ = installed::path();
     let code = match start(Cli::parse()) {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(error) => {
             // On one line, for a smelt-mux elsewhere that shows it.
             eprintln!("Error: {error:#}");
@@ -126,12 +142,15 @@ fn main() {
     std::process::exit(code);
 }
 
-fn start(cli: Cli) -> Result<()> {
+fn start(cli: Cli) -> Result<i32> {
     let runtime = tokio::runtime::Runtime::new()?;
-    let End::Replaced(screen) = runtime.block_on(run(cli))? else {
-        // A read of standard input may still wait in a thread of its own.
-        runtime.shutdown_background();
-        return Ok(());
+    let screen = match runtime.block_on(run(cli))? {
+        End::Replaced(screen) => screen,
+        End::Done(code) => {
+            // A read of standard input may still wait in a thread of its own.
+            runtime.shutdown_background();
+            return Ok(code);
+        }
     };
     runtime.shutdown_timeout(Duration::from_secs(1));
     let screen = screen.to_possible_value().expect("none is skipped");
@@ -165,7 +184,13 @@ async fn run(cli: Cli) -> Result<End> {
         Some(Command::Terminal(terminal)) => match terminal {
             Terminal::Start(start) => println!("{}", terminal::start(start).await?),
             Terminal::List => println!("{}", serde_json::to_string_pretty(&terminal::list()?)?),
-            Terminal::Text { id } => println!("{}", terminal::text(&id).await?),
+            Terminal::Text { id, screen, ansi } => {
+                println!("{}", terminal::text(&id, screen, ansi).await?)
+            }
+            Terminal::Focus { id } => terminal::focus(id).await?,
+            Terminal::Send { id } => terminal::send(&id).await?,
+            Terminal::Wait { id } => return Ok(End::Done(terminal::wait(&id, false).await?)),
+            Terminal::Follow { id } => return Ok(End::Done(terminal::wait(&id, true).await?)),
             Terminal::Stop { id } => terminal::stop(&id).await?,
             Terminal::Attach { shell, size } => {
                 let shell = shell.map(|cwd| terminal::Start {
@@ -178,5 +203,5 @@ async fn run(cli: Cli) -> Result<End> {
             Terminal::Run { id, start } => terminal::run(id, start).await?,
         },
     }
-    Ok(End::Done)
+    Ok(End::Done(0))
 }

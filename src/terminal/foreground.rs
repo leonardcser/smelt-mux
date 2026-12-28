@@ -1,5 +1,7 @@
 //! Which program runs in front in a terminal, as tmux tells it.
 
+pub use system::cwd;
+
 /// Its process and its name. `holder` is the process that runs the program of
 /// the terminal, which is its only child.
 pub fn program(holder: u32) -> Option<(u32, String)> {
@@ -74,6 +76,13 @@ mod system {
             .or_else(|| text(&short?.pbsi_comm))
     }
 
+    pub fn cwd(process: u32) -> Option<String> {
+        // SAFETY: this flavor writes a proc_vnodepathinfo of integer fields and paths.
+        let info: libc::proc_vnodepathinfo =
+            unsafe { about(process, libc::PROC_PIDVNODEPATHINFO)? };
+        text(info.pvi_cdir.vip_path.as_flattened())
+    }
+
     fn text(name: &[c_char]) -> Option<String> {
         let bytes: Vec<_> = name.iter().map(|byte| *byte as u8).collect();
         let text = CStr::from_bytes_until_nul(&bytes).ok()?.to_string_lossy();
@@ -84,6 +93,15 @@ mod system {
 #[cfg(not(target_os = "macos"))]
 mod system {
     use std::fs;
+
+    pub fn cwd(process: u32) -> Option<String> {
+        let cwd = fs::read_link(format!("/proc/{process}/cwd")).ok()?;
+        let path = cwd.display().to_string();
+        if path.ends_with(" (deleted)") && !cwd.is_dir() {
+            return None;
+        }
+        Some(path)
+    }
 
     pub fn children(of: u32) -> Vec<u32> {
         // A child belongs to the thread that started it.
