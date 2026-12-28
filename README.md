@@ -151,6 +151,11 @@ In the list:
 | `/`                         | Find                                      |
 | `tab`, `S-tab`              | The next view, the one before             |
 
+In Projects, a project previews all its windows, a window shows its panes,
+and a pane fills the preview. `l` expands a project or split window, then
+moves to its first child. `h` folds it or goes to its parent. `zM` folds
+all projects and windows, `zR` expands them. `enter` opens the selection.
+
 The mark of an agent says how it is:
 
 | Mark       | What it means                                                |

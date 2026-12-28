@@ -1271,6 +1271,56 @@ async fn the_finder_offers_each_place_once_and_before_its_agents() {
 }
 
 #[test]
+fn projects_drill_down_to_a_pane_and_fold_back_to_its_project() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1", "a2"]));
+    let first = key(&app, TERMINAL, "a1");
+    let space = &mut app.saved.spaces[0];
+    let second = space.windows.pop().unwrap().panes.all()[0].clone();
+    space.windows[0].split(Axis::Horizontal, second);
+    let project = Row::Space(space.project.clone());
+    let window = Row::Window(space.windows[0].focus.clone());
+    app.show_list(Tab::Projects);
+    app.select(&project);
+    assert_eq!(app.rows.len(), 2);
+    press(&mut app, "lll");
+    assert_eq!(app.in_view(), (vec![first.clone()], None));
+    press(&mut app, "hh");
+    assert_eq!(app.selected_row(), Some(window));
+    assert_eq!(app.rows.len(), 2);
+    press(&mut app, "zRlzM");
+    assert_eq!(app.rows, [project]);
+    press(&mut app, "zRll");
+    app.open_row();
+    assert_eq!(app.screen, Screen::Front);
+    assert_eq!(app.target(), Some(first));
+}
+
+#[test]
+fn hovering_projects_previews_windows_without_focusing_them() {
+    let mut app = app();
+    app.learn(0, TERMINAL, items(&["a1", "a2"]));
+    app.show_list(Tab::Projects);
+    let hover = |app: &mut App, at| {
+        app.hits.clear();
+        app.hits.record(Rect::new(0, 0, 20, 1), Hit::Row(at));
+        let event = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 1,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.input(&mut Surface::default(), Event::Mouse(event));
+    };
+    let first = key(&app, TERMINAL, "a1");
+    let second = key(&app, TERMINAL, "a2");
+    hover(&mut app, 2);
+    assert_eq!(app.in_view(), (vec![second.clone()], None));
+    hover(&mut app, 0);
+    assert_eq!(app.in_view(), (vec![first, second], None));
+}
+
+#[test]
 fn a_selected_window_stays_selected_when_projects_come_and_go() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["b1", "c1"]));

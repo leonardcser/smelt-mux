@@ -63,7 +63,18 @@ impl App {
     /// The row at the cursor, as the list would show it now.
     pub fn current_row(&self) -> Option<Row> {
         match self.rows.get(self.cursor)? {
-            Row::Window(key) => Some(Row::Window(self.window(key)?.focus.clone())),
+            row @ (Row::Window(key) | Row::Pane(key)) => {
+                let (at, index) = self.window_at(key)?;
+                let space = &self.saved.spaces[at];
+                let window = &space.windows[index];
+                Some(if space.folded {
+                    Row::Space(space.project.clone())
+                } else if matches!(row, Row::Pane(_)) && window.expanded && window.is_split() {
+                    row.clone()
+                } else {
+                    Row::Window(window.focus.clone())
+                })
+            }
             row => Some(row.clone()),
         }
     }
@@ -72,7 +83,9 @@ impl App {
         let project = match row {
             Row::Agent(key) => Project::of(key, self.item(key)?),
             Row::Space(project) => project.clone(),
-            Row::Window(key) => self.saved.spaces[self.window_at(key)?.0].project.clone(),
+            Row::Window(key) | Row::Pane(key) => {
+                self.saved.spaces[self.window_at(key)?.0].project.clone()
+            }
             _ => return None,
         };
         let key = self.row_key(row);
@@ -98,6 +111,12 @@ impl App {
             if let Some(agent) = agent.filter(|key| self.agents().any(|(it, _)| it == *key)) {
                 return Some(Row::Agent(agent.clone()));
             }
+        }
+        if let Some(pane) = rows
+            .iter()
+            .find(|row| matches!(row, Row::Pane(key) if Some(key) == spotted.key.as_ref()))
+        {
+            return Some(pane.clone());
         }
         let window = spotted.key.as_ref().and_then(|key| self.window(key));
         let shows = |row: &&Row| match row {

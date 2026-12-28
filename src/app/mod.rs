@@ -65,7 +65,7 @@ use life::Lives;
 use overlay::Overlay;
 use reading::Reading;
 use rows::{Row, Section, Tab, Twig};
-use space::{Key, Space};
+use space::{Key, Space, Window};
 use state::{Marked, Saved};
 use tabs::Spotted;
 use usage::{Measure, Period, Span, Usage};
@@ -209,6 +209,7 @@ pub enum Hit {
     Row(usize),
     /// Folds or unfolds what is below an agent.
     Fold(Key),
+    Expand(usize),
     Found(usize),
     Window(usize),
     Pane(Key),
@@ -513,10 +514,27 @@ impl App {
         }
     }
 
+    /// Browse the whole layout until input goes to a single pane.
+    fn preview_windows(&self) -> Option<&[Window]> {
+        if self.screen != Screen::List
+            || self.tab != Tab::Projects
+            || self.typing
+            || self.finder.is_some()
+        {
+            return None;
+        }
+        match self.rows.get(self.cursor)? {
+            Row::Space(project) => Some(&self.saved.spaces[self.space_at(project)?].windows),
+            Row::Window(key) => Some(std::slice::from_ref(self.window(key)?)),
+            _ => None,
+        }
+    }
+
     /// What a row previews.
     fn row_key(&self, row: &Row) -> Option<Key> {
         let window = match row {
             Row::Agent(key) => return Some(self.home(key).clone()),
+            Row::Pane(key) => return Some(key.clone()),
             Row::Window(key) => self.window(key)?,
             Row::Space(project) => self.saved.spaces[self.space_at(project)?].window()?,
             _ => return None,

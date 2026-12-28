@@ -151,6 +151,7 @@ impl App {
             Command::MoveGroup(forward) => self.step_group(*forward),
             Command::SwitchView(forward) => self.show_list(self.tab.next(*forward)),
             Command::Shift(down) => self.move_rows(*down),
+            Command::Fold(fold) if self.tab == Tab::Projects => self.project_branch(*fold),
             Command::Fold(true) => self.fold(),
             Command::Fold(false) => self.unfold(),
             Command::FoldAll(folded) => self.fold_all(*folded),
@@ -243,7 +244,7 @@ impl App {
 
     pub fn open_row(&mut self) {
         match self.selected_row() {
-            Some(Row::Agent(key)) => self.open(&key),
+            Some(Row::Agent(key) | Row::Pane(key)) => self.open(&key),
             Some(Row::Space(project)) => {
                 if let Some(at) = self.space_at(&project) {
                     self.go(at);
@@ -289,7 +290,7 @@ impl App {
         let mut names = Vec::new();
         for row in &rows {
             match row {
-                Row::Agent(key) => {
+                Row::Agent(key) | Row::Pane(key) => {
                     names.push(format!("\"{}\"", self.name(key)));
                     keys.push(key.clone());
                 }

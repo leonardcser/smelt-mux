@@ -78,6 +78,14 @@ impl Painter<'_> {
         }
     }
 
+    fn expand_hit(&mut self, slice: &GridSlice<'_>, row: u16, at: usize, cols: Range<u16>) {
+        if !cols.is_empty() {
+            let place = Rect::new(cols.start, row, cols.end - cols.start, 1);
+            self.hits
+                .record_local(slice.grid_rect(), place, Hit::Expand(at));
+        }
+    }
+
     pub fn row(&mut self, slice: &mut GridSlice<'_>, row: u16, at: usize, selected: bool) {
         let app = self.app;
         let base = match selected {
@@ -102,7 +110,7 @@ impl Painter<'_> {
                     Some(true) => base.dim(),
                     _ => base,
                 };
-                app.project_row(slice, row, (project, branch), base);
+                app.project_row(slice, row, (project, branch), base, "");
             }
             Row::Space(project) => {
                 let mut items = app.items.iter();
@@ -112,21 +120,47 @@ impl Painter<'_> {
                     (there && main).then_some(&*item.branch)
                 });
                 let branch = branch.unwrap_or_default();
-                app.project_row(slice, row, (project, branch), base);
+                let space = app.space_at(project).map(|i| &app.saved.spaces[i]);
+                let hidden =
+                    super::hidden_count(space.filter(|s| s.folded).map_or(0, |s| s.windows.len()));
+                let cols = app.project_row(slice, row, (project, branch), base, &hidden);
+                self.expand_hit(slice, row, at, cols);
             }
             Row::Window(key) => {
-                let Some((space, at)) = app.window_at(key) else {
+                let Some((space, index)) = app.window_at(key) else {
                     return;
                 };
-                let window = &app.saved.spaces[space].windows[at];
+                let window = &app.saved.spaces[space].windows[index];
                 let (glyph, color) = app.window_glyph(window);
                 let col = slice.put_str(LEFT, row, &format!("{glyph} "), base.fg(color));
-                let col = slice.put_str(col, row, &format!("{} ", at + 1), base.fg(QUIET));
-                let mut name = app.window_name(window);
-                let others = window.panes.all().len() - 1;
-                if others > 0 {
-                    name.push_str(&format!(" +{others}"));
-                }
+                let col = slice.put_str(col, row, &format!("{} ", index + 1), base.fg(QUIET));
+                let hidden = super::hidden_count(if window.is_split() && !window.expanded {
+                    window.panes.all().len()
+                } else {
+                    0
+                });
+                let room = slice
+                    .width()
+                    .saturating_sub(col + 1 + display_width(&hidden));
+                let col = slice.put_str(col, row, &shorten(&app.window_name(window), room), base);
+                let end = slice.put_str(col, row, &hidden, base.fg(QUIET));
+                self.expand_hit(slice, row, at, col..end);
+            }
+            Row::Pane(key) => {
+                let Some(window) = app.window(key) else {
+                    return;
+                };
+                let panes = &window.panes;
+                let last = panes.all().last().is_some_and(|p| p.key == *key);
+                let line = if last { "└─ " } else { "├─ " };
+                let col = slice.put_str(LEFT + 2, row, line, base.fg(TREE));
+                let (glyph, color) = app.glyph(key).unwrap_or((TERMINAL, QUIET));
+                let col = slice.put_str(col, row, &format!("{glyph} "), base.fg(color));
+                let name = app
+                    .item(app.subject(key))
+                    .map(Item::label)
+                    .or_else(|| panes.find(key).map(|p| p.name.clone()))
+                    .unwrap_or_else(|| key.source.clone());
                 let name = shorten(&name, slice.width().saturating_sub(col + 1));
                 slice.put_str(col, row, &name, base);
             }
@@ -251,15 +285,18 @@ impl App {
         row: u16,
         (project, branch): (&Project, &str),
         base: Style,
-    ) {
+        hidden: &str,
+    ) -> Range<u16> {
         let style = base.fg(Color::White).bold();
-        let col = self.put_project(slice, (1, row), project, style);
+        let start = self.put_project(slice, (1, row), project, style);
+        let col = slice.put_str(start, row, hidden, base.fg(QUIET));
         let room = slice.width().saturating_sub(col + 2);
         if room >= 4 {
             let branch = shorten(branch, room);
             let at = slice.width().saturating_sub(display_width(&branch) + 1);
             slice.put_str(at, row, &branch, base.fg(Color::Green));
         }
+        start..col
     }
 
     /// Whether another agent next to this one works in the same worktree.
@@ -334,10 +371,7 @@ impl App {
             true => self.put_project(slice, (col, row), &project, dim) + 1,
             false => col,
         };
-        let hidden = match twig.hidden {
-            0 => String::new(),
-            count => format!(" +{count}"),
-        };
+        let hidden = super::hidden_count(twig.hidden);
         let end = end.saturating_sub(display_width(&hidden));
         let col = self.put_agent(slice, (col, row), end, (key, item), text);
         let color = if twig.works { WORKING } else { QUIET };

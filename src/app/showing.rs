@@ -27,7 +27,7 @@ pub const AWAY: Duration = Duration::from_secs(60);
 
 impl App {
     /// What is in view, and which of it has the focus.
-    fn in_view(&self) -> (Vec<Key>, Option<Key>) {
+    pub(super) fn in_view(&self) -> (Vec<Key>, Option<Key>) {
         if self.is_covered() {
             return Default::default();
         }
@@ -40,6 +40,10 @@ impl App {
                 (shown.collect(), Some(window.focus.clone()))
             }
             Screen::List => {
+                if let Some(windows) = self.preview_windows() {
+                    let panes = windows.iter().flat_map(|window| window.panes.all());
+                    return (panes.map(|pane| pane.key.clone()).collect(), None);
+                }
                 let shown = self.target().filter(|_| self.tab != Tab::Usage);
                 let typing = shown.clone().filter(|_| self.typing);
                 (shown.into_iter().collect(), typing)
@@ -94,8 +98,8 @@ impl App {
         let mut blank = self.views.update();
         if !kept.is_empty() && wait.is_none() {
             let near = self.near();
-            kept.extend(near.into_iter().take(NEAR));
-            kept.truncate(views::MOST);
+            let room = views::MOST.saturating_sub(kept.len());
+            kept.extend(near.into_iter().take(NEAR.min(room)));
             // One after the other, so they do not slow down what is in view.
             let is_new = |key: &&Key| self.views.get(key).is_none() && self.items.contains_key(key);
             let next = kept.iter().find(is_new).filter(|_| !blank).cloned();

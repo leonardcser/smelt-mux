@@ -71,11 +71,15 @@ pub enum Row {
     Space(Project),
     /// A window, by the pane that had the focus when the list was made.
     Window(Key),
+    Pane(Key),
 }
 
 impl Row {
     pub fn is_selectable(&self) -> bool {
-        matches!(self, Self::Agent(_) | Self::Space(_) | Self::Window(_))
+        matches!(
+            self,
+            Self::Agent(_) | Self::Space(_) | Self::Window(_) | Self::Pane(_)
+        )
     }
 
     pub fn agent(&self) -> Option<&Key> {
@@ -210,12 +214,26 @@ pub fn spaces(spaces: &[Space], machines: &[&str]) -> Vec<Row> {
             .position(|name| *name == space.project.machine);
         (machine, &space.project.name)
     });
-    let rows = spaces.into_iter().flat_map(|space| {
-        let windows = space.windows.iter();
-        let windows = windows.map(|window| Row::Window(window.focus.clone()));
-        std::iter::once(Row::Space(space.project.clone())).chain(windows)
-    });
-    rows.collect()
+    let mut rows = Vec::new();
+    for space in spaces {
+        rows.push(Row::Space(space.project.clone()));
+        if space.folded {
+            continue;
+        }
+        for window in &space.windows {
+            rows.push(Row::Window(window.focus.clone()));
+            if window.expanded && window.is_split() {
+                rows.extend(
+                    window
+                        .panes
+                        .all()
+                        .into_iter()
+                        .map(|pane| Row::Pane(pane.key.clone())),
+                );
+            }
+        }
+    }
+    rows
 }
 
 #[cfg(test)]

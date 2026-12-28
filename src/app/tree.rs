@@ -137,6 +137,54 @@ impl App {
         twigs
     }
 
+    /// Close an open branch or go up; open a closed one or go down.
+    pub fn project_branch(&mut self, fold: bool) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        self.anchor = None;
+        let parent = match row {
+            Row::Space(project) => {
+                let Some(at) = self.space_at(&project) else {
+                    return;
+                };
+                let space = &mut self.saved.spaces[at];
+                if space.folded != fold {
+                    space.folded = fold;
+                    return self.refresh();
+                }
+                if space.windows.is_empty() {
+                    return;
+                }
+                None
+            }
+            Row::Window(key) => {
+                let Some((at, index)) = self.window_at(&key) else {
+                    return;
+                };
+                let window = &mut self.saved.spaces[at].windows[index];
+                if window.is_split() && window.expanded == fold {
+                    window.expanded = !fold;
+                    return self.refresh();
+                }
+                if !fold && !window.is_split() {
+                    return;
+                }
+                Some(Row::Space(self.saved.spaces[at].project.clone()))
+            }
+            Row::Pane(key) if fold => self.window(&key).map(|w| Row::Window(w.focus.clone())),
+            _ => return,
+        };
+        let next = if fold {
+            parent
+        } else {
+            self.rows.get(self.cursor + 1).cloned()
+        };
+        if let Some(row) = next {
+            self.select(&row);
+        }
+    }
+
     /// Hides the agents below the selected one, or goes to the one above it.
     pub fn fold(&mut self) {
         let Some(key) = self.selected_agent() else {
@@ -157,6 +205,16 @@ impl App {
     }
 
     pub fn fold_all(&mut self, folded: bool) {
+        if self.tab == super::rows::Tab::Projects {
+            for space in &mut self.saved.spaces {
+                space.folded = folded;
+                for window in &mut space.windows {
+                    window.expanded = !folded && window.is_split();
+                }
+            }
+            self.anchor = None;
+            return self.refresh();
+        }
         let parents = self.agents().filter_map(|(key, _)| self.parent(key));
         for key in parents.cloned().collect::<Vec<_>>() {
             self.saved.set_folded(&key, folded);

@@ -48,6 +48,8 @@ pub struct Space {
     pub windows: Vec<Window>,
     #[serde(default)]
     pub active: usize,
+    #[serde(skip)]
+    pub folded: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -60,6 +62,8 @@ pub struct Window {
     /// The focused pane covers the others.
     #[serde(default)]
     pub zoomed: bool,
+    #[serde(skip)]
+    pub expanded: bool,
     /// Higher the later its user left it for another window of the project, and
     /// 0 before that.
     #[serde(default)]
@@ -116,6 +120,7 @@ impl Space {
             dir: dir.to_owned(),
             windows: Vec::new(),
             active: 0,
+            folded: false,
         }
     }
 
@@ -305,12 +310,17 @@ impl From<Pane> for Window {
             focus: pane.key.clone(),
             panes: Node::Pane(pane),
             zoomed: false,
+            expanded: false,
             left: 0,
         }
     }
 }
 
 impl Window {
+    pub fn is_split(&self) -> bool {
+        matches!(self.panes, Node::Split(..))
+    }
+
     /// Shows `pane` beside the focused one, and focuses it.
     pub fn split(&mut self, axis: Axis, pane: Pane) {
         let key = pane.key.clone();
@@ -456,7 +466,7 @@ impl Node {
         }
     }
 
-    fn layout(&self, next: &mut u64) -> LayoutTree {
+    pub fn layout(&self, next: &mut u64) -> LayoutTree {
         match self {
             Self::Pane(_) => {
                 let leaf = LayoutTree::leaf(PaintId(*next));

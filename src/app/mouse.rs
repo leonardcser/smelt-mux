@@ -41,7 +41,9 @@ impl App {
         let hit = self.hits.hit(event.column, event.row).cloned();
         let over = || {
             let hit = match hit.clone() {
-                Some(Hit::Row(_) | Hit::Fold(_) | Hit::Found(_)) => Some(Hit::Sidebar),
+                Some(Hit::Row(_) | Hit::Expand(_) | Hit::Fold(_) | Hit::Found(_)) => {
+                    Some(Hit::Sidebar)
+                }
                 hit => hit,
             };
             (self.screen, self.tab, hit)
@@ -83,10 +85,29 @@ impl App {
                 }
             }
             Hit::Pane(key) => self.pane_mouse(key, event),
-            Hit::Sidebar | Hit::Row(_) | Hit::Fold(_) | Hit::Found(_) if wheel != 0 => {
+            Hit::Sidebar | Hit::Row(_) | Hit::Expand(_) | Hit::Fold(_) | Hit::Found(_)
+                if wheel != 0 =>
+            {
                 self.step(wheel, false)
             }
+            Hit::Row(at) | Hit::Expand(at)
+                if event.kind == MouseEventKind::Moved
+                    && self.tab == Tab::Projects
+                    && !self.typing
+                    && self.anchor.is_none() =>
+            {
+                if let Some(row) = self.rows.get(at).cloned() {
+                    self.select(&row);
+                }
+            }
             _ if !pressed => {}
+            Hit::Expand(at) => {
+                if let Some(row) = self.rows.get(at).cloned() {
+                    self.typing = false;
+                    self.select(&row);
+                    self.project_branch(false);
+                }
+            }
             Hit::Day(_) | Hit::Time(_) => {}
             Hit::Tab(tab) => self.show_list(tab),
             Hit::Sidebar => self.typing = false,
@@ -142,6 +163,12 @@ impl App {
     }
 
     fn pane_mouse(&mut self, key: Key, event: MouseEvent) {
+        if self.preview_windows().is_some() {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                self.open(&key);
+            }
+            return;
+        }
         let pressed = matches!(event.kind, MouseEventKind::Down(_));
         if pressed {
             self.message = None;

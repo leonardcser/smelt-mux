@@ -12,11 +12,12 @@ use std::sync::Arc;
 use smelt_style::style::{Color, Style};
 use smelt_term::geometry::Rect;
 use smelt_term::grid::GridSlice;
-use smelt_term::layout::{Constraint, LayoutTree, PaintId};
+use smelt_term::layout::{Constraint, LayoutTree, NoopSizer, PaintId, SplitSize};
 use smelt_term::{
     Axis, Cell, DividerStyles, Grid, HitRegistry, LayoutStyle, ResolvedLayout, Surface,
     TerminalSession, display_width,
 };
+use smelt_term::{Split, SplitOptions};
 
 use super::overlay::Overlay;
 use super::rows::Tab;
@@ -67,6 +68,13 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
 }
 
+fn hidden_count(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        count => format!(" +{count}"),
+    }
+}
+
 fn fg(color: Color) -> Style {
     Style::new().fg(color)
 }
@@ -92,7 +100,18 @@ pub fn draw<W: Write>(
     }
     surface.set_layout(layout(app));
     let shown = surface.resolve_layout();
-    if resize(app, &shown) {
+    // Resolve separately so dragging a preview divider cannot resize a real pane.
+    let preview = shown.leaf_rect(PREVIEW).and_then(|area| {
+        let windows = app.preview_windows()?;
+        let layout = tiles(windows, area, &mut 0)?.resolve(area, &NoopSizer);
+        let keys: Vec<_> = windows
+            .iter()
+            .flat_map(|w| w.panes.all())
+            .map(|p| p.key.clone())
+            .collect();
+        Some((layout, keys))
+    });
+    if resize(app, &shown, preview.as_ref()) {
         return Ok(Frame::Held);
     }
     if let Some(rect) = surface.paint_rect(LIST) {
@@ -125,7 +144,15 @@ pub fn draw<W: Write>(
     };
     grid.render_with(&mut output, |grid| {
         shown.paint(grid, &theme, style, active, &mut |id, rect, grid| {
-            painter.paint(id, &mut grid.slice_mut(rect));
+            if id == PREVIEW
+                && let Some((layout, keys)) = &preview
+            {
+                layout.paint(grid, &theme, style, None, &mut |id, rect, grid| {
+                    painter.program(&mut grid.slice_mut(rect), &keys[id.0 as usize], false);
+                });
+            } else {
+                painter.paint(id, &mut grid.slice_mut(rect));
+            }
         });
         if let Some(window) = painter.app.space().and_then(Space::window) {
             painter.mark_focus(grid, &shown, window);
@@ -142,11 +169,16 @@ pub fn draw<W: Write>(
 
 /// Gives the programs in view their sizes. Returns whether one is about to draw
 /// for a new one.
-fn resize(app: &mut App, layout: &ResolvedLayout) -> bool {
+fn resize(
+    app: &mut App,
+    layout: &ResolvedLayout,
+    preview: Option<&(ResolvedLayout, Vec<Key>)>,
+) -> bool {
     let window = app.space().and_then(Space::window);
     let panes = window.map_or_else(Vec::new, Window::shown);
     let shown = layout.leaves().filter_map(|(id, rect)| {
         let key = match id {
+            PREVIEW if preview.is_some() => return None,
             PREVIEW => app.target()?,
             PaintId(id) => {
                 let at = id.checked_sub(PANES)?;
@@ -155,7 +187,14 @@ fn resize(app: &mut App, layout: &ResolvedLayout) -> bool {
         };
         Some((key, (rect.width, rect.height)))
     });
-    let shown: Vec<_> = shown.collect();
+    let mut shown: Vec<_> = shown.collect();
+    if let Some((layout, keys)) = preview {
+        shown.extend(
+            layout
+                .leaves()
+                .map(|(id, rect)| (keys[id.0 as usize].clone(), (rect.width, rect.height))),
+        );
+    }
     app.launch(&shown);
     let adapting = shown.iter().map(|(key, size)| app.views.resize(key, *size));
     adapting.fold(false, |some, one| some | one)
@@ -194,6 +233,45 @@ fn layout(app: &App) -> LayoutTree {
         LayoutTree::split(app.sidebar.clone(), list, preview)
     };
     LayoutTree::vbox(vec![fill(body), row(STATUS)])
+}
+
+/// Keep window order across rows, giving a short last row the full width.
+fn tiles(windows: &[Window], area: Rect, next: &mut u64) -> Option<LayoutTree> {
+    if windows.is_empty() {
+        return None;
+    }
+    let aspect = f64::from(area.width) / f64::from(area.height.max(1));
+    let count = windows.len();
+    let columns = ((count as f64 * aspect / 3.0).sqrt().round() as usize).clamp(1, count);
+    Some(tile_rows(windows, columns, next))
+}
+
+fn tile_rows(windows: &[Window], columns: usize, next: &mut u64) -> LayoutTree {
+    if let [window] = windows {
+        return window.panes.layout(next);
+    }
+    let rows = windows.len().div_ceil(columns);
+    let (axis, units, stride) = if rows > 1 {
+        (Axis::Vertical, rows, columns)
+    } else {
+        (Axis::Horizontal, windows.len(), 1)
+    };
+    let half = units / 2;
+    let (first, second) = windows.split_at(half * stride);
+    let rule = fg(ACTIVE_RULE);
+    let options = SplitOptions {
+        size: SplitSize::ratio(half as u16, units as u16).unwrap_or_default(),
+        styles: Some(DividerStyles {
+            normal: rule,
+            active: rule,
+        }),
+        ..SplitOptions::default()
+    };
+    LayoutTree::split(
+        Split::new(axis, options),
+        tile_rows(first, columns, next),
+        tile_rows(second, columns, next),
+    )
 }
 
 /// The first row to show, so `cursor` is in view.
@@ -408,4 +486,32 @@ fn level(used: u8) -> Style {
         80.. => fg(Color::Yellow),
         _ => fg(QUIET),
     }
+}
+
+#[test]
+fn tiles_fill_the_preview_with_only_internal_dividers() {
+    let pane = |id: &str| crate::app::space::Pane {
+        key: Key {
+            machine: "local".into(),
+            source: "shell".into(),
+            id: id.into(),
+        },
+        resume: None,
+        cwd: String::new(),
+        name: String::new(),
+    };
+    let mut window = Window::from(pane("one"));
+    window.split(Axis::Vertical, pane("two"));
+    window.zoomed = true;
+    let windows = [window, pane("three").into()];
+    let area = Rect::new(30, 0, 101, 21);
+    let layout = tiles(&windows, area, &mut 0)
+        .unwrap()
+        .resolve(area, &NoopSizer);
+    assert_eq!(layout.leaf_rect(PaintId(0)), Some(Rect::new(30, 0, 50, 10)));
+    assert_eq!(
+        layout.leaf_rect(PaintId(1)),
+        Some(Rect::new(30, 11, 50, 10))
+    );
+    assert_eq!(layout.leaf_rect(PaintId(2)), Some(Rect::new(81, 0, 50, 21)));
 }
