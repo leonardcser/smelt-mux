@@ -133,10 +133,17 @@ impl Painter<'_> {
                 continue;
             };
             let name = shorten(&station.machine.name, 16);
-            let text = format!("{name} disk {}%  ", load.disk);
-            let width = display_width(&text);
+            let warning = [
+                (name, fg(station.color.unwrap_or(QUIET))),
+                (" disk ".into(), fg(Color::White)),
+                (format!("{}%  ", load.disk), level(load.disk)),
+            ];
+            let width = warning
+                .iter()
+                .map(|(text, _)| display_width(text))
+                .sum::<u16>();
             if width <= room {
-                parts.push((text, level(load.disk)));
+                parts.extend(warning);
                 room -= width;
             }
         }
@@ -251,4 +258,26 @@ impl Painter<'_> {
             col = slice.put_str(col, 0, &binding.about, fg(DIM).bg(BAR)) + 2;
         }
     }
+}
+
+#[tokio::test]
+async fn disk_warning_keeps_machine_color_and_highlights_only_the_percentage() {
+    let mut app = crate::app::tests::app();
+    let station = &mut app.stations[0];
+    station.machine.name = "dev".into();
+    station.color = Some(Color::Cyan);
+    station.load = Some(crate::load::Load {
+        disk: 97,
+        ..Default::default()
+    });
+    let mut hits = smelt_term::HitRegistry::new();
+    let painter = Painter {
+        app: &app,
+        hits: &mut hits,
+    };
+    let warning = painter.warnings(14);
+    assert_eq!(warning[0], ("dev".into(), fg(Color::Cyan)));
+    assert_eq!(warning[1], (" disk ".into(), fg(Color::White)));
+    assert_eq!(warning[2], ("97%  ".into(), fg(Color::Red).bold()));
+    assert!(painter.warnings(13).is_empty());
 }
