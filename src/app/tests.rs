@@ -1338,15 +1338,15 @@ fn projects_drill_down_to_a_pane_and_fold_back_to_its_project() {
 }
 
 #[test]
-fn hovering_projects_previews_windows_without_focusing_them() {
+fn project_preview_stays_under_the_cursor_until_a_click() {
     let mut app = app();
     app.learn(0, TERMINAL, items(&["a1", "a2"]));
     app.show_list(Tab::Projects);
-    let hover = |app: &mut App, at| {
+    let mouse = |app: &mut App, at, kind| {
         app.hits.clear();
         app.hits.record(Rect::new(0, 0, 20, 1), Hit::Row(at));
         let event = MouseEvent {
-            kind: MouseEventKind::Moved,
+            kind,
             column: 1,
             row: 0,
             modifiers: KeyModifiers::NONE,
@@ -1355,10 +1355,11 @@ fn hovering_projects_previews_windows_without_focusing_them() {
     };
     let first = key(&app, TERMINAL, "a1");
     let second = key(&app, TERMINAL, "a2");
-    hover(&mut app, 2);
-    assert_eq!(app.in_view(), (vec![second.clone()], None));
-    hover(&mut app, 0);
-    assert_eq!(app.in_view(), (vec![first, second], None));
+    app.select(&Row::Window(first.clone()));
+    mouse(&mut app, 2, MouseEventKind::Moved);
+    assert_eq!(app.in_view(), (vec![first], None));
+    mouse(&mut app, 2, MouseEventKind::Down(MouseButton::Left));
+    assert_eq!(app.in_view(), (vec![second], None));
 }
 
 #[test]

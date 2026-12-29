@@ -161,7 +161,8 @@ the search, `C-a f` starts a new one, and `esc` goes back. `C-y` copies the path
 while you type.
 
 A count repeats a move, as in `5j`. `C-g` goes back from a preview to the list.
-The mouse works everywhere.
+In Agents and Projects, scroll or click a row to preview it. Click the selected
+row to open it. Moving the pointer alone leaves the selection in place.
 
 The agents of a project are in the order of its windows. Those without one come
 last, and get one when you move them.

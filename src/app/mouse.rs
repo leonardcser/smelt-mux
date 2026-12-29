@@ -90,16 +90,6 @@ impl App {
             {
                 self.step(wheel, false)
             }
-            Hit::Row(at) | Hit::Expand(at)
-                if event.kind == MouseEventKind::Moved
-                    && self.tab == Tab::Projects
-                    && !self.typing
-                    && self.anchor.is_none() =>
-            {
-                if let Some(row) = self.rows.get(at).cloned() {
-                    self.select(&row);
-                }
-            }
             _ if !pressed => {}
             Hit::Expand(at) => {
                 if let Some(row) = self.rows.get(at).cloned() {
