@@ -126,18 +126,17 @@ impl Painter<'_> {
     fn warnings(&self, mut room: u16) -> Vec<(String, Style)> {
         let mut parts = Vec::new();
         for station in &self.app.stations {
-            let (warning, style) = if station.is_offline() {
-                ("offline".to_owned(), fg(AGENT))
-            } else if let Some(load) = station.load.filter(|load| load.disk >= CRITICAL) {
-                (format!("disk {}%", load.disk), level(load.disk))
-            } else {
+            let Some(load) = station
+                .load
+                .filter(|load| load.disk >= CRITICAL && !station.is_offline())
+            else {
                 continue;
             };
             let name = shorten(&station.machine.name, 16);
-            let text = format!("{name} {warning}  ");
+            let text = format!("{name} disk {}%  ", load.disk);
             let width = display_width(&text);
             if width <= room {
-                parts.push((text, style));
+                parts.push((text, level(load.disk)));
                 room -= width;
             }
         }

@@ -64,8 +64,9 @@ These are the ones you need most. `C-a ?` shows all of them.
 | `C-a d`                     | Quit. Everything runs on                 |
 
 `C-a m` shows CPU, memory, GPU, disk and round-trip time without leaving your
-current view. Scroll with `j` and `k`. Press `esc` or `q` to return. The status
-line warns when a machine is offline or its disk is at least 95% full.
+current view. Scroll with `j` and `k`. Press `esc` or `q` to return. Offline
+machines are listed at the bottom of the sidebar. The status line warns when
+a disk is at least 95% full.
 
 `C-a [` freezes the whole screen for copying, including the sidebar, previews,
 status line and dialogs. Move with `hjkl` or arrows. Use `v` for text, `V` for

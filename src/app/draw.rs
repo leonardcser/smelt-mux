@@ -343,7 +343,14 @@ fn troubles(app: &App) -> Vec<(String, Color)> {
         let text = "smelt-mux updated, restarts while you are away";
         (text.to_owned(), Color::Yellow)
     });
-    troubles.chain(old).chain(builds).collect()
+    let offline: Vec<_> = app
+        .stations
+        .iter()
+        .filter(|s| s.is_offline())
+        .map(|s| s.machine.name.as_str())
+        .collect();
+    let offline = (!offline.is_empty()).then(|| (format!("offline: {}", offline.join(", ")), DIM));
+    troubles.chain(old).chain(builds).chain(offline).collect()
 }
 
 struct Painter<'a> {
@@ -561,8 +568,8 @@ async fn the_list_shows_key_hints_and_the_focused_pane_warns_about_disk_space() 
     };
     app.show_list(Tab::Agents);
     assert!(!render(&app, LIST, 20).contains("cpu 99%"));
-    let status = render(&app, STATUS, 1);
-    assert!(status.ends_with("? keys"), "{status}");
+    let hints = render(&app, STATUS, 1);
+    assert!(hints.ends_with("? keys"), "{hints}");
     app.show_list(Tab::Usage);
     assert!(!render(&app, STATUS, 1).contains('%'));
     app.open(&Key {
@@ -578,6 +585,12 @@ async fn the_list_shows_key_hints_and_the_focused_pane_warns_about_disk_space() 
     assert!(status.contains("disk 95%"), "{status}");
     assert!(!status.contains("24ms"));
     assert_eq!(status.matches('%').count(), 1);
+
+    app.learn(0, 1, News::Lost(crate::machine::OFFLINE.into()));
+    app.show_list(Tab::Agents);
+    let notice = format!("offline: {}", app.stations[0].machine.name);
+    assert!(render(&app, LIST, 20).ends_with(&notice));
+    assert_eq!(render(&app, STATUS, 1), hints);
 }
 
 #[test]
