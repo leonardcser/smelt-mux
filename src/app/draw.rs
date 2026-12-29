@@ -577,16 +577,20 @@ async fn the_list_shows_key_hints_and_the_focused_pane_warns_about_disk_space() 
         source,
         id: "one".into(),
     });
-    assert!(!render(&app, STATUS, 1).contains('%'));
-    app.stations[0].load.as_mut().unwrap().disk = 95;
-    app.stations[0].machine.here = false;
-    app.hear(0, crate::monitor::About::Latency(Some(24)));
     let status = render(&app, STATUS, 1);
-    assert!(status.contains("disk 95%"), "{status}");
-    assert!(!status.contains("24ms"));
+    assert!(!status.contains('%'));
+    assert!(!status.contains("C-a j"));
+    app.hear(0, crate::monitor::About::Latency(Some(24)));
+    assert_eq!(render(&app, STATUS, 1), status);
+    app.stations[0].machine.here = false;
+    assert!(render(&app, STATUS, 1).ends_with("● 24ms"));
+    app.stations[0].load.as_mut().unwrap().disk = 95;
+    let status = render(&app, STATUS, 1);
+    assert!(status.ends_with("disk 95% ● 24ms"), "{status}");
     assert_eq!(status.matches('%').count(), 1);
 
     app.learn(0, 1, News::Lost(crate::machine::OFFLINE.into()));
+    assert!(!render(&app, STATUS, 1).contains("24ms"));
     app.show_list(Tab::Agents);
     let notice = format!("offline: {}", app.stations[0].machine.name);
     assert!(render(&app, LIST, 20).ends_with(&notice));

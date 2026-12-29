@@ -186,7 +186,7 @@ impl Painter<'_> {
         col
     }
 
-    /// Keys for the current view.
+    /// Keys for the current view or latency to the focused machine.
     pub fn hints(&self) -> Vec<(String, Style)> {
         let app = self.app;
         let mut parts = Vec::new();
@@ -195,7 +195,6 @@ impl Painter<'_> {
             parts.push((format!(" {about}  "), fg(DIM)));
         };
         let key = |command| app.keys.keys(Works::List, &command).unwrap_or_default();
-        let front = |command| app.keys.keys(Works::Front, &command).unwrap_or_default();
         if let Some(finder) = &app.finder {
             if finder.typing {
                 hint("enter", "open");
@@ -222,8 +221,13 @@ impl Painter<'_> {
                 Tab::Projects => {}
             }
             hint(&key(Command::Help), "keys");
-        } else {
-            hint(&front(Command::Agents), "agents");
+        } else if let Some(station) = app.target().and_then(|key| app.station(&key.machine))
+            && !station.machine.here
+            && !station.is_offline()
+            && let Some(ms) = station.latency_ms
+        {
+            parts.push(("● ".into(), fg(AGENT)));
+            parts.push((format!("{ms}ms"), fg(QUIET)));
         }
         if let Some((last, _)) = parts.last_mut() {
             last.truncate(last.trim_end().len());
