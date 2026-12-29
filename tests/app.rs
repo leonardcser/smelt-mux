@@ -62,11 +62,14 @@ impl Home {
         args: &[&str],
         report: impl Fn(smelt_pty::Event) + Send + Sync + 'static,
     ) -> App {
+        let mut env = self.env();
+        // Skip palette probing: late replies from a busy test PTY become shell input.
+        env.push(("TERM".into(), "dumb".into()));
         let command = smelt_pty::Command {
             program: env!("CARGO_BIN_EXE_smelt-mux").into(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             cwd: Some(self.path().join("project")),
-            env: self.env(),
+            env,
         };
         let terminal = Terminal::spawn(command, report);
         terminal.resize(100, 30);
@@ -344,13 +347,59 @@ async fn copy_mode_reads_the_screen_beneath_the_prefix_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn machine_stats_toggle_over_help_without_typing_through() {
+async fn the_machine_panel_reopens_where_it_was_dragged() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
     let home = Home::new();
     let app = home.app(&["open", "."]);
     app.shows("$").await;
     app.command('m');
     app.shows("Machines").await;
-    app.0.paste("not for shell");
+    let screen = app.screen();
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Machines"))
+        .unwrap();
+    let column = line.find("Machines").unwrap();
+    let mouse = |kind, column, row| {
+        assert!(app.0.mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE
+        }));
+    };
+    let left = MouseButton::Left;
+    mouse(MouseEventKind::Down(left), column as u16, row as u16);
+    mouse(MouseEventKind::Drag(left), 7, 4);
+    mouse(MouseEventKind::Up(left), 7, 4);
+    let moved = |s: &str| {
+        s.lines()
+            .nth(4)
+            .is_some_and(|line| line.find("Machines") == Some(7))
+    };
+    app.until("panel moved", moved).await;
+    app.quit().await;
+
+    let app = home.app(&[]);
+    app.shows("$").await;
+    app.command('m');
+    app.until("saved position", moved).await;
+    app.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_panel_leaves_the_shell_and_help_in_control() {
+    let home = Home::new();
+    let app = home.app(&["open", "."]);
+    app.shows("$").await;
+    app.command('m');
+    app.shows("Machines").await;
+    app.0.paste("echo ");
+    app.press("mjq\n");
+    app.shows("$ echo mjq").await;
+    assert!(app.screen().contains("Machines"));
     app.command('m');
     app.until("shell", |screen| !screen.contains("Machines"))
         .await;
@@ -359,9 +408,11 @@ async fn machine_stats_toggle_over_help_without_typing_through() {
     app.command('m');
     app.shows("RTT").await;
     app.press("q");
-    app.until("help", |s| s.contains("KEYS") && !s.contains("RTT"))
-        .await;
-    app.press("q");
+    app.until("panel over shell", |s| {
+        !s.contains("KEYS") && s.contains("RTT")
+    })
+    .await;
+    app.command('m');
     app.press("echo visible\n");
     app.shows("$ echo visible").await;
     app.quit().await;

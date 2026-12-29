@@ -63,10 +63,11 @@ These are the ones you need most. `C-a ?` shows all of them.
 | `C-a [`                     | Scroll, select and copy with keys of vi  |
 | `C-a d`                     | Quit. Everything runs on                 |
 
-`C-a m` shows CPU, memory, GPU, disk and round-trip time without leaving your
-current view. Scroll with `j` and `k`. Press `esc` or `q` to return. Offline
-machines are listed at the bottom of the sidebar. The status line warns when
-a disk is at least 95% full.
+`C-a m` toggles a floating panel with CPU, memory, GPU, disk and round-trip time.
+It starts in the center. Drag it to move it; the position is saved across restarts.
+Scroll over it to see more machines. Typing and clicks outside the panel still
+go to the view underneath. Offline machines are listed at the bottom of the
+sidebar. The status line warns when a disk is at least 95% full.
 
 `C-a [` freezes the whole screen for copying, including the sidebar, previews,
 status line and dialogs. Move with `hjkl` or arrows. Use `v` for text, `V` for

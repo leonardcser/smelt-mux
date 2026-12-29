@@ -36,6 +36,7 @@ impl App {
             return;
         }
         let _ = surface.cancel_split_drag();
+        self.finish_machine_drag();
         self.pointer = Default::default();
         let (mut column, mut row) = screen.terminal_cursor_position().unwrap_or_default();
         let mut history = Vec::new();

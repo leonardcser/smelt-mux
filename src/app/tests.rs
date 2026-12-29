@@ -938,6 +938,44 @@ fn a_click_beside_the_rows_of_the_sidebar_stops_typing() {
 }
 
 #[test]
+fn the_machine_panel_captures_its_drag_and_leaves_outside_clicks_to_the_list() {
+    let mut app = app();
+    app.learn(0, AGENT, items(&["a1"]));
+    press(&mut app, "i");
+    app.machine_top = Some(0);
+    let mut surface = Surface::new(100, 30);
+    app.hits.record(surface.area(), Hit::Sidebar);
+    let area = app.machine_area(surface.terminal_size());
+    assert_eq!(area.x, (100 - area.width) / 2);
+    assert_eq!(area.y, (30 - area.height) / 2);
+    let mut mouse = |app: &mut App, kind, column, row| {
+        app.input(
+            &mut surface,
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }),
+        );
+    };
+    let left = MouseButton::Left;
+    mouse(&mut app, MouseEventKind::Down(left), area.x + 3, area.y + 1);
+    mouse(&mut app, MouseEventKind::Drag(left), 8, 4);
+    mouse(&mut app, MouseEventKind::Up(left), 8, 4);
+    assert!(app.typing);
+    assert_eq!(app.saved.machine_position, Some((5, 3)));
+    assert_eq!(app.machine_area((40, 3)), Rect::new(0, 0, 40, 3));
+    assert_eq!(
+        app.machine_area((100, 30)),
+        Rect::new(5, 3, area.width, area.height)
+    );
+    mouse(&mut app, MouseEventKind::Down(left), 0, 0);
+    assert!(!app.typing);
+    assert!(app.machine_top.is_some());
+}
+
+#[test]
 fn the_rest_of_a_scroll_stays_out_of_what_shows_next() {
     let mut app = app();
     app.learn(0, AGENT, items(&["a1", "a2", "a3", "a4"]));

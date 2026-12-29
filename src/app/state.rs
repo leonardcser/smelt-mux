@@ -23,6 +23,8 @@ pub struct Saved {
     since_ms: u64,
     /// The width of the list.
     pub sidebar: u16,
+    /// Top-left corner of the machine panel. Center it until first moved.
+    pub machine_position: Option<(u16, u16)>,
     pub visits: Visits,
 }
 
@@ -109,6 +111,7 @@ impl Default for Saved {
             unfolded: BTreeSet::new(),
             since_ms: now_ms(),
             sidebar: 48,
+            machine_position: None,
             visits: Visits::default(),
         }
     }

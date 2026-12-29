@@ -21,6 +21,8 @@ const WHEEL: i32 = 3;
 #[derive(Default)]
 pub struct Pointer {
     held: Option<Held>,
+    /// Offset of the grab point from the panel's top left.
+    machine_grab: Option<(u16, u16)>,
     /// Where the last press was, when, and how many there were in a row.
     pressed: Option<((u16, u16), Instant, u8)>,
     /// What the wheel scrolls.
@@ -37,6 +39,59 @@ enum Held {
 }
 
 impl App {
+    pub fn finish_machine_drag(&mut self) {
+        if self.pointer.machine_grab.take().is_some() {
+            self.unsaved = true;
+        }
+    }
+
+    /// Consume only events over the panel and drags that started there.
+    pub fn machine_mouse(&mut self, surface: &Surface, event: MouseEvent) -> bool {
+        let Some(top) = self.machine_top else {
+            return false;
+        };
+        if self.pointer.held.is_some() || surface.active_split().is_some() {
+            return false;
+        }
+        let size = surface.terminal_size();
+        let area = self.machine_area(size);
+        let (x, y) = (event.column, event.row);
+        if let Some((dx, dy)) = self.pointer.machine_grab {
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    self.saved.machine_position = Some((
+                        x.saturating_sub(dx).min(size.0 - area.width),
+                        y.saturating_sub(dy).min(size.1 - area.height),
+                    ));
+                }
+                MouseEventKind::Up(MouseButton::Left) => self.finish_machine_drag(),
+                _ => {}
+            }
+            return true;
+        }
+        if !area.contains(x, y) {
+            return false;
+        }
+        self.hovered = None;
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.pointer.machine_grab = Some((x - area.x, y - area.y));
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let rows = usize::from(area.height.saturating_sub(3).max(1));
+                let last = self.stations.len().saturating_sub(rows);
+                let step = if event.kind == MouseEventKind::ScrollDown {
+                    1
+                } else {
+                    -1
+                };
+                self.machine_top = Some(top.min(last).saturating_add_signed(step).min(last));
+            }
+            _ => {}
+        }
+        true
+    }
+
     pub fn mouse(&mut self, surface: &mut Surface, event: MouseEvent) {
         let hit = self.hits.hit(event.column, event.row).cloned();
         let over = || {

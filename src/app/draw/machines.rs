@@ -12,7 +12,7 @@ use super::text::{put_all, shorten};
 use super::{AGENT, DIM, Painter, QUIET, RULE, fg, level, load, rgb};
 use crate::app::state::now_ms;
 use crate::app::usage::Span;
-use crate::app::{Hit, Station};
+use crate::app::{App, Hit, Station};
 use crate::history::{STEP_MS, Sample, means, within};
 use crate::load::Load;
 use crate::machine::OFFLINE;
@@ -33,24 +33,33 @@ const GPU: Color = rgb(175, 135, 175);
 /// By when every machine has told of a sample.
 const TOLD_MS: u64 = 40 * 1000;
 
-impl Painter<'_> {
-    /// Live readings over the current view. Keep the column edges fixed as values change.
-    pub(super) fn machine_panel(&self, screen: &mut GridSlice<'_>, top: usize) {
-        let stations = &self.app.stations;
-        let names = stations
+impl App {
+    /// Clamp to the current screen without losing the preferred position on resize.
+    pub fn machine_area(&self, (cols, rows): (u16, u16)) -> Rect {
+        let names = self
+            .stations
             .iter()
             .map(|s| display_width(&s.machine.name))
             .max()
             .unwrap_or(0)
             .clamp(10, 24);
-        let width = screen.width().min(names + 42);
-        let height = screen.height().min(stations.len().saturating_add(3) as u16);
-        let area = Rect::new(
-            (screen.width() - width) / 2,
-            (screen.height() - height) / 2,
-            width,
-            height,
-        );
+        let width = cols.min(names + 42);
+        let height = rows.min(self.stations.len().saturating_add(3) as u16);
+        let (right, bottom) = (cols - width, rows - height);
+        let (x, y) = self
+            .saved
+            .machine_position
+            .unwrap_or((right / 2, bottom / 2));
+        Rect::new(x.min(right), y.min(bottom), width, height)
+    }
+}
+
+impl Painter<'_> {
+    /// Live readings over the current view. Keep the column edges fixed as values change.
+    pub(super) fn machine_panel(&self, screen: &mut GridSlice<'_>, top: usize) {
+        let stations = &self.app.stations;
+        let area = self.app.machine_area((screen.width(), screen.height()));
+        let (width, height) = (area.width, area.height);
         let mut panel = screen.slice_mut(area);
         let bar = super::BAR;
         let header = fg(Color::White).bg(super::RAISED).bold();
@@ -61,19 +70,19 @@ impl Painter<'_> {
         let first = top.min(stations.len().saturating_sub(rows));
         let hint = if stations.len() > rows {
             format!(
-                "{}-{} of {}   j/k scroll   esc close",
+                "{}-{} of {}   wheel scroll   drag to move",
                 first + 1,
                 first + rows,
                 stations.len()
             )
         } else {
-            "esc close".to_owned()
+            "drag to move".to_owned()
         };
         let at = width.saturating_sub(display_width(&hint) + 2);
         if at > 10 {
             panel.put_str(at, 0, &hint, fg(QUIET).bg(super::RAISED));
         }
-        let name_width = names.min(width.saturating_sub(42).max(8));
+        let name_width = width.saturating_sub(42).max(8);
         let stride = if width < name_width + 42 { 6 } else { 7 };
         let edge = |i: u16| 2 + name_width + (i + 1) * stride + if i == 4 { 2 } else { 0 };
         panel.fill_row(1, quiet);

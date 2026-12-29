@@ -190,9 +190,8 @@ pub fn draw<W: Write>(
         }
         if let Some(top) = painter.app.machine_top {
             painter.machine_panel(&mut grid.as_mut_slice(), top);
-        } else if painter.app.overlay.is_none()
-            && painter.app.next_keys_in() == Some(Duration::ZERO)
-        {
+        }
+        if painter.app.overlay.is_none() && painter.app.next_keys_in() == Some(Duration::ZERO) {
             under_keys = Some(grid.clone());
             painter.prefix_keys(&mut grid.slice_mut(Rect::new(0, 0, width, height)));
         }
